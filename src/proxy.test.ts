@@ -37,6 +37,44 @@ describe("proxy support (regression: issue #2)", () => {
     }
   });
 
+  it("verifies TLS certificates on direct requests", async () => {
+    const client = new AkinatorClient({ language: Languages.English });
+    await client.start();
+
+    expect(mockGotScraping).toHaveBeenCalled();
+    for (const [opts] of mockGotScraping.mock.calls) {
+      const options = opts as Record<string, any>;
+      expect(options.https).toEqual({ rejectUnauthorized: true });
+    }
+  });
+
+  it("does not verify TLS by default when a proxy is configured (fingerprint proxies terminate TLS)", async () => {
+    const client = new AkinatorClient({
+      language: Languages.English,
+      proxy: "http://proxy:8080",
+    });
+    await client.start();
+
+    for (const [opts] of mockGotScraping.mock.calls) {
+      const options = opts as Record<string, any>;
+      expect(options.https).toEqual({ rejectUnauthorized: false });
+    }
+  });
+
+  it("honors an explicit rejectUnauthorized option even with a proxy", async () => {
+    const client = new AkinatorClient({
+      language: Languages.English,
+      proxy: "http://proxy:8080",
+      rejectUnauthorized: true,
+    });
+    await client.start();
+
+    for (const [opts] of mockGotScraping.mock.calls) {
+      const options = opts as Record<string, any>;
+      expect(options.https).toEqual({ rejectUnauthorized: true });
+    }
+  });
+
   it("does not pass proxyUrl when no proxy configured", async () => {
     const client = new AkinatorClient({ language: Languages.English });
     await client.start();

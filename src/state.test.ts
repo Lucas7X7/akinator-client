@@ -5,7 +5,7 @@ vi.mock("got-scraping", () => ({
   gotScraping: (...args: unknown[]) => mockGotScraping(...args),
 }));
 
-import { AkinatorClient, Answers, Languages } from "./index.js";
+import { AkinatorClient, AkinatorError, Answers, Languages } from "./index.js";
 
 const GAME_HTML = `
 <input type="hidden" name="session" value="session-1">
@@ -45,7 +45,7 @@ describe("session state and recovery", () => {
     const serialized = JSON.parse(JSON.stringify(client.toJSON()));
     expect(serialized.cookies).toEqual({ SERVERID: "server-1" });
     expect(serialized.scraperApiSession).toBe(123456);
-    expect(serialized.history).toHaveLength(1);
+    expect(serialized.history).toBe(1);
 
     const restored = AkinatorClient.fromJSON(serialized, { scraperApiKey: "restore-secret" });
     expect(restored.toJSON()).toEqual(serialized);
@@ -60,7 +60,7 @@ describe("session state and recovery", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await restored.back();
-    expect(restored.toJSON().history).toHaveLength(0);
+    expect(restored.toJSON().history).toBe(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [requestUrl, requestOptions] = fetchMock.mock.calls[0] as [string | URL, RequestInit];
     const scraperUrl = new URL(requestUrl);
@@ -197,5 +197,151 @@ describe("session state and recovery", () => {
     expect(excludeOpts.body).toContain("forward_answer=1");
     expect(excludeOpts.body).not.toContain("signature=");
     expect(excludeOpts.proxyUrl).toBeUndefined();
+  });
+
+  it("keeps the win intact when /exclude returns an empty JSON object", async () => {
+    const client = await startClient();
+    mockGotScraping.mockResolvedValueOnce(response({
+      id_proposition: "42", name_proposition: "Test character", step: 3,
+    }));
+    await client.answer(Answers.Yes);
+    expect(client.won).toBe(true);
+
+    mockGotScraping.mockResolvedValueOnce(response({}));
+    await expect(client.continue()).rejects.toThrow(/invalid JSON/);
+    expect(client.won).toBe(true);
+
+    mockGotScraping.mockResolvedValueOnce(response({
+      step: 4, progression: 55, question: "Next question?", completion: "OK",
+    }));
+    const result = await client.continue();
+    expect(result.question).toBe("Next question?");
+    expect(client.won).toBe(false);
+  });
+
+  it("restores sessions safely: URL derived from language, explicit options win", async () => {
+    const client = await startClient({ scraperApiSession: 123456 });
+    const serialized = JSON.parse(JSON.stringify(client.toJSON()));
+
+    // A crafted payload must not be able to redirect requests elsewhere.
+    const tampered = { ...serialized, url: "http://169.254.169.254/latest/meta-data" };
+    const restored = AkinatorClient.fromJSON(tampered);
+    expect(restored.toJSON().url).toBe("https://en.akinator.com");
+
+    // Explicit options override values stored in the session.
+    const overridden = AkinatorClient.fromJSON(serialized, {
+      ua: "custom-ua",
+      scraperApiSession: 999,
+    });
+    expect(overridden.toJSON().userAgent).toBe("custom-ua");
+    expect(overridden.toJSON().scraperApiSession).toBe(999);
+
+    expect(() => AkinatorClient.fromJSON(null as any)).toThrow(/Invalid session data/);
+    expect(() =>
+      AkinatorClient.fromJSON({ ...serialized, language: "xx" } as any)
+    ).toThrow(/unsupported language/);
+  });
+
+  it("rejects future session format versions but accepts legacy saves", async () => {
+    const client = await startClient();
+    const serialized = JSON.parse(JSON.stringify(client.toJSON()));
+    expect(serialized.version).toBe(1);
+
+    expect(() =>
+      AkinatorClient.fromJSON({ ...serialized, version: 2 })
+    ).toThrow(/unsupported version/);
+
+    const legacy = { ...serialized };
+    delete legacy.version;
+    expect(AkinatorClient.fromJSON(legacy).question).toBe(client.question);
+  });
+
+  it("passes the configured timeout to every request and validates options", async () => {
+    const client = await startClient({ timeout: 1234 });
+    for (const [opts] of mockGotScraping.mock.calls) {
+      const options = opts as Record<string, any>;
+      expect(options.timeout).toEqual({ request: 1234 });
+    }
+    expect(() => new AkinatorClient({ timeout: 0 })).toThrow(/timeout/);
+    expect(() => new AkinatorClient({ timeout: -5 })).toThrow(/timeout/);
+    expect(() => new AkinatorClient({ theme: 99 as any })).toThrow(/Invalid theme/);
+  });
+
+  it("rejects a second operation while one is already in flight", async () => {
+    const client = await startClient();
+    mockGotScraping.mockImplementationOnce(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(
+            () => resolve(response({ step: 2, progression: 10, question: "Q2?" })),
+            30
+          )
+        )
+    );
+
+    const first = client.answer(Answers.Yes);
+    await expect(client.answer(Answers.No)).rejects.toThrow(/already in progress/);
+    const result = await first;
+    expect(result.question).toBe("Q2?");
+
+    // The lock is released after the operation settles.
+    mockGotScraping.mockResolvedValueOnce(response({ step: 1, progression: 0, question: "Q1?" }));
+    await expect(client.back()).resolves.toMatchObject({ question: "Q1?" });
+  });
+
+  it("exposes typed errors with codes for HTTP and challenge failures", async () => {
+    const client = await startClient();
+    mockGotScraping.mockResolvedValueOnce(response("server error", 503));
+    const httpErr = await client.answer(Answers.Yes).catch((e) => e);
+    expect(httpErr).toBeInstanceOf(AkinatorError);
+    expect(httpErr).toMatchObject({ code: "HTTP_ERROR", statusCode: 503, retryable: true });
+
+    mockGotScraping.mockResolvedValueOnce(response({
+      id_proposition: "42", name_proposition: "Test character", step: 3,
+    }));
+    await client.answer(Answers.Yes);
+    mockGotScraping.mockResolvedValueOnce(
+      response('<html><script src="/cdn-cgi/challenge-platform/x.js"></script>Vml0YWwgQVBJIGJsb2NrZWQ=</html>')
+    );
+    await expect(client.continue()).rejects.toMatchObject({
+      code: "ANTI_BOT_CHALLENGE",
+      retryable: false,
+    });
+    expect(client.won).toBe(true);
+  });
+
+  it("winResult is undefined before a win and guess rides along on the win result", async () => {
+    const client = await startClient();
+    expect(client.winResult).toBeUndefined();
+
+    mockGotScraping.mockResolvedValueOnce(response({
+      id_proposition: "42",
+      name_proposition: "Test character",
+      description_proposition: "A test",
+      step: 3, progression: 99,
+    }));
+    const result = await client.answer(Answers.Yes);
+    expect(result.won).toBe(true);
+    if (result.won) {
+      expect(result.guess.name).toBe("Test character");
+    }
+    expect(client.winResult?.name).toBe("Test character");
+  });
+
+  it("serialize()/deserialize() round-trip and legacy history arrays still restore", async () => {
+    const client = await startClient();
+    mockGotScraping.mockResolvedValueOnce(response({
+      step: 2, progression: 10, question: "Second question?", completion: "OK",
+    }));
+    await client.answer(Answers.Yes);
+
+    const restored = AkinatorClient.deserialize(client.serialize());
+    expect(restored.toJSON()).toEqual(client.toJSON());
+    expect(() => AkinatorClient.deserialize("not json")).toThrow(/Invalid session data/);
+
+    // Legacy (pre-1.4.0) saves stored history as a snapshot array.
+    const legacy = { ...client.toJSON(), history: [{ step: 1 }, { step: 2 }] };
+    const fromLegacy = AkinatorClient.fromJSON(legacy as any);
+    expect(fromLegacy.toJSON().history).toBe(2);
   });
 });

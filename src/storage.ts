@@ -17,6 +17,9 @@ export enum Languages {
   Indonesian = "id",
 }
 
+/** Language region codes as plain strings ("en", "pt", ...), accepted anywhere `Languages` is. */
+export type LanguageCode = `${Languages}`;
+
 export enum Themes {
   Character = 1,
   Objects = 2,

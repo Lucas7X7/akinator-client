@@ -1,4 +1,37 @@
-import { Languages, Themes, Answers, AVAILABLE_THEMES, ANSWER_LABELS } from "./storage.js";
+import { Languages, LanguageCode, Themes, Answers, AVAILABLE_THEMES, ANSWER_LABELS, REGIONS } from "./storage.js";
+
+export type { LanguageCode };
+
+export class AkinatorError extends Error {
+  readonly code: AkinatorErrorCode;
+  readonly statusCode?: number;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    code: AkinatorErrorCode,
+    options: { statusCode?: number; retryable?: boolean; cause?: unknown } = {}
+  ) {
+    super(message);
+    this.name = "AkinatorError";
+    this.code = code;
+    this.statusCode = options.statusCode;
+    this.retryable = options.retryable ?? false;
+    if (options.cause !== undefined) {
+      (this as { cause?: unknown }).cause = options.cause;
+    }
+  }
+}
+
+export type AkinatorErrorCode =
+  | "ANTI_BOT_CHALLENGE"
+  | "HTML_RESPONSE"
+  | "HTTP_ERROR"
+  | "INVALID_STATE"
+  | "INVALID_OPTIONS"
+  | "INVALID_RESPONSE"
+  | "INVALID_SESSION"
+  | "NETWORK_ERROR";
 
 export interface WinResult {
   propositionId: number;
@@ -9,25 +42,43 @@ export interface WinResult {
   description: string;
 }
 
-export interface AnswerResult {
+export interface AnswerResultBase {
   won: boolean;
   ko: boolean;
   akitude: string;
   step: number;
   progression: number;
+}
+
+export interface QuestionAnswerResult extends AnswerResultBase {
+  won: false;
+  ko: false;
   question: string;
   answers: string[];
 }
 
-export interface QuestionSnapshot {
-  step: number;
-  progression: number;
+export interface WinAnswerResult extends AnswerResultBase {
+  won: true;
+  ko: false;
+  /** The question that led to the proposal (kept for backward compatibility). */
   question: string;
-  stepLastProposition: string;
-  akitude: string;
+  answers: string[];
+  /** The character Akinator proposed. */
+  guess: WinResult;
 }
 
+export interface KoAnswerResult extends AnswerResultBase {
+  won: false;
+  ko: true;
+  question: string;
+  answers: string[];
+}
+
+export type AnswerResult = QuestionAnswerResult | WinAnswerResult | KoAnswerResult;
+
 export interface SessionData {
+  /** Serialization format version written by toJSON(). Missing in legacy saves. */
+  version?: number;
   session: string;
   signature?: string;
   url: string;
@@ -53,16 +104,30 @@ export interface SessionData {
   cookies?: Record<string, string>;
   scraperApiSession?: number;
   userAgent?: string;
-  history?: QuestionSnapshot[];
-  initialStep?: number;
+  /**
+   * Number of answers that can still be undone with back().
+   * Legacy saves (pre-1.4.0) stored an array of snapshots here;
+   * fromJSON() accepts both shapes and reads only its length.
+   */
+  history?: number;
 }
 
 export interface AkinatorOptions {
-  language?: Languages;
+  language?: Languages | LanguageCode;
   childMode?: boolean;
   theme?: Themes;
   proxy?: string;
   retries?: number;
+  /** Per-request timeout in milliseconds (default 60000). */
+  timeout?: number;
+  /**
+   * Verify TLS certificates on direct/proxy requests.
+   * Defaults to true for direct connections. When `proxy` is set it
+   * defaults to false, because fingerprint proxies (e.g. ScraperAPI
+   * sticky sessions) terminate TLS with their own certificate;
+   * set this to true explicitly to verify even through a proxy.
+   */
+  rejectUnauthorized?: boolean;
   ua?: string;
   scraperApiKey?: string;
   scraperApiSession?: number;
@@ -103,8 +168,7 @@ export class AkinatorClient {
   private _progression = 0;
   private _question = "";
   private _step = 0;
-  private _initialStep = 0;
-  private _history: QuestionSnapshot[] = [];
+  private _history = 0;
   private _stepLastProposition = "";
 
   private _idProposition = "";
@@ -124,6 +188,9 @@ export class AkinatorClient {
   private _theme: Themes;
   private _proxy?: string;
   private _retries: number;
+  private _timeout: number;
+  private _rejectUnauthorized: boolean;
+  private _busy = false;
   private _ua: string;
   private _scraperApiKey?: string;
   private _scraperApiSession: number;
@@ -145,7 +212,8 @@ export class AkinatorClient {
     return ANSWER_LABELS[this._language] ?? ANSWER_LABELS[Languages.English];
   }
 
-  get winResult(): WinResult {
+  get winResult(): WinResult | undefined {
+    if (!this._won) return undefined;
     return {
       propositionId: Number(this._idProposition),
       basePropositionId: Number(this._idBaseProposition),
@@ -157,12 +225,31 @@ export class AkinatorClient {
   }
 
   constructor(options: AkinatorOptions = {}) {
-    this._language = options.language ?? Languages.Portuguese;
+    this._language = (options.language ?? Languages.Portuguese) as Languages;
+    if (!REGIONS.includes(this._language)) {
+      throw new AkinatorError(
+        `Invalid language "${String(options.language)}". Expected one of: ${REGIONS.join(", ")}.`,
+        "INVALID_OPTIONS"
+      );
+    }
     this._childMode = options.childMode ?? false;
     this._theme = options.theme ?? Themes.Character;
+    if (![Themes.Character, Themes.Objects, Themes.Animals].includes(this._theme)) {
+      throw new AkinatorError(
+        `Invalid theme "${String(options.theme)}". Expected one of: 1 (Character), 2 (Objects), 14 (Animals).`,
+        "INVALID_OPTIONS"
+      );
+    }
     this._proxy = options.proxy;
     this._retries = options.retries ?? 3;
-    if (!Number.isInteger(this._retries) || this._retries < 0) throw new Error("retries must be a non-negative integer.");
+    if (!Number.isInteger(this._retries) || this._retries < 0) {
+      throw new AkinatorError("retries must be a non-negative integer.", "INVALID_OPTIONS");
+    }
+    this._timeout = options.timeout ?? 60000;
+    if (!Number.isFinite(this._timeout) || this._timeout <= 0) {
+      throw new AkinatorError("timeout must be a positive number of milliseconds.", "INVALID_OPTIONS");
+    }
+    this._rejectUnauthorized = options.rejectUnauthorized ?? !options.proxy;
     this._ua = options.ua ?? DEFAULT_UA;
     this._scraperApiKey = options.scraperApiKey;
     this._scraperApiSession =
@@ -171,6 +258,7 @@ export class AkinatorClient {
 
   toJSON(): SessionData {
     return {
+      version: 1,
       session: this._session,
       ...(this._signature ? { signature: this._signature } : {}),
       url: this._url,
@@ -196,49 +284,150 @@ export class AkinatorClient {
       cookies: { ...this._cookies },
       scraperApiSession: this._scraperApiSession,
       userAgent: this._ua,
-      history: this._history.map((entry) => ({ ...entry })),
-      initialStep: this._initialStep,
+      history: this._history,
     };
   }
 
+  /** Serialize the game state to a portable JSON string (treat it as a secret). */
+  serialize(): string {
+    return JSON.stringify(this.toJSON());
+  }
+
   static fromJSON(data: SessionData, options?: AkinatorOptions): AkinatorClient {
+    const raw: any = data;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new AkinatorError("Invalid session data: expected an object produced by toJSON().", "INVALID_SESSION");
+    }
+    if (raw.version !== undefined && !(Number.isFinite(Number(raw.version)) && Number(raw.version) >= 1 && Number(raw.version) <= 1)) {
+      throw new AkinatorError(
+        `Invalid session data: unsupported version "${String(raw.version)}".`,
+        "INVALID_SESSION"
+      );
+    }
+
+    const language = options?.language ?? raw.language;
+    if (!Object.values(Languages).includes(language as Languages)) {
+      throw new AkinatorError(
+        `Invalid session data: unsupported language "${String(language)}".`,
+        "INVALID_SESSION"
+      );
+    }
+    const theme = options?.theme ?? raw.theme;
+    if (![Themes.Character, Themes.Objects, Themes.Animals].includes(theme as Themes)) {
+      throw new AkinatorError(
+        `Invalid session data: unsupported theme "${String(theme)}".`,
+        "INVALID_SESSION"
+      );
+    }
+
     const client = new AkinatorClient({
-      language: data.language,
-      childMode: data.childMode,
-      theme: data.theme,
+      language,
+      childMode: options?.childMode ?? Boolean(raw.childMode),
+      theme,
       ...options,
     });
-    client._session = data.session;
-    client._signature = data.signature ?? "";
-    client._url = data.url;
-    client._identifiant = data.identifiant;
-    client._question = data.question;
-    client._step = data.step;
-    client._progression = data.progression;
-    client._stepLastProposition = data.stepLastProposition;
-    client._akitude = data.akitude;
-    client._won = data.won;
-    client._ko = data.ko;
-    client._started = data.started;
-    client._idProposition = data.idProposition;
-    client._idBaseProposition = data.idBaseProposition;
-    client._nameProposition = data.nameProposition;
-    client._descriptionProposition = data.descriptionProposition;
-    client._photo = data.photo;
-    client._pseudo = data.pseudo;
-    client._flagPhoto = data.flagPhoto ?? 0;
-    client._cookies = { ...(data.cookies ?? {}) };
-    client._scraperApiSession = data.scraperApiSession ?? client._scraperApiSession;
-    client._ua = data.userAgent ?? client._ua;
-    client._history = (data.history ?? []).map((entry) => ({ ...entry }));
-    client._initialStep = data.initialStep ?? (data.step - client._history.length);
+
+    const asString = (v: unknown): string => (typeof v === "string" ? v : "");
+    const asFiniteNumber = (v: unknown): number => {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    client._session = asString(raw.session);
+    client._signature = asString(raw.signature);
+    // The URL is derived from the (allowlisted) language, never taken
+    // from the payload — a crafted session JSON must not be able to
+    // point requests at an arbitrary host.
+    client._url = `https://${client._language}.akinator.com`;
+    client._identifiant = asString(raw.identifiant);
+    client._question = asString(raw.question);
+    client._step = asFiniteNumber(raw.step);
+    client._progression = asFiniteNumber(raw.progression);
+    client._stepLastProposition = asString(raw.stepLastProposition);
+    client._akitude = asString(raw.akitude);
+    client._ko = Boolean(raw.ko);
+    client._won = Boolean(raw.won) && !client._ko;
+    client._started = Boolean(raw.started);
+    client._idProposition = asString(raw.idProposition);
+    client._idBaseProposition = asString(raw.idBaseProposition);
+    client._nameProposition = asString(raw.nameProposition);
+    client._descriptionProposition = asString(raw.descriptionProposition);
+    client._photo = asString(raw.photo);
+    client._pseudo = asString(raw.pseudo);
+    client._flagPhoto = asFiniteNumber(raw.flagPhoto);
+
+    const cookieName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+    client._cookies = {};
+    if (raw.cookies && typeof raw.cookies === "object" && !Array.isArray(raw.cookies)) {
+      for (const [name, value] of Object.entries(raw.cookies)) {
+        if (cookieName.test(name) && typeof value === "string") {
+          client._cookies[name] = value;
+        }
+      }
+    }
+
+    // Explicit options always win over values stored in the session.
+    if (options?.scraperApiSession === undefined && Number.isFinite(Number(raw.scraperApiSession))) {
+      client._scraperApiSession = Number(raw.scraperApiSession);
+    }
+    if (options?.ua === undefined && typeof raw.userAgent === "string" && raw.userAgent) {
+      client._ua = raw.userAgent;
+    }
+
+    client._history = Array.isArray(raw.history)
+      ? raw.history.length
+      : Math.max(0, Math.floor(asFiniteNumber(raw.history)));
     return client;
+  }
+
+  /** Restore a client from a string produced by serialize(). */
+  static deserialize(serialized: string, options?: AkinatorOptions): AkinatorClient {
+    let data: unknown;
+    try {
+      data = JSON.parse(serialized);
+    } catch (error) {
+      throw new AkinatorError("Invalid session data: not valid JSON.", "INVALID_SESSION", {
+        cause: error,
+      });
+    }
+    return AkinatorClient.fromJSON(data as SessionData, options);
   }
 
   private async _init(): Promise<void> {
     if (!this._got) {
       const mod = await import("got-scraping");
       this._got = mod.gotScraping;
+    }
+  }
+
+  private _httpError(message: string, statusCode: number): AkinatorError {
+    return new AkinatorError(message, "HTTP_ERROR", {
+      statusCode,
+      retryable: statusCode === 429 || statusCode >= 500,
+    });
+  }
+
+  private _asNetworkError(error: unknown, retryable: boolean): AkinatorError {
+    if (error instanceof AkinatorError) return error;
+    return new AkinatorError(
+      error instanceof Error ? error.message : String(error),
+      "NETWORK_ERROR",
+      { retryable, cause: error }
+    );
+  }
+
+  private async _withOperationLock<T>(operation: () => Promise<T>): Promise<T> {
+    if (this._busy) {
+      throw new AkinatorError(
+        "Another operation is already in progress on this client. Await the current call first.",
+        "INVALID_STATE"
+      );
+    }
+    this._busy = true;
+    try {
+      return await operation();
+    } finally {
+      this._busy = false;
     }
   }
 
@@ -254,7 +443,9 @@ export class AkinatorClient {
         }
       }
     }
-    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+    throw lastError instanceof AkinatorError
+      ? lastError
+      : this._asNetworkError(lastError, true);
   }
 
   private _cookieHeader(): string {
@@ -291,7 +482,7 @@ export class AkinatorClient {
     const cookie = this._cookieHeader();
     const headers: Record<string, string> = {};
     if (cookie) headers["cookie"] = cookie;
-    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(60000) };
+    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(this._timeout) };
     if (method === "POST") {
       headers["content-type"] = "application/x-www-form-urlencoded";
       init.body = body ?? "";
@@ -319,6 +510,10 @@ export class AkinatorClient {
       const res = await this._got({
         url,
         throwHttpErrors: false,
+        // got-scraping defaults to rejectUnauthorized:false; verify
+        // the server certificate like a normal HTTPS client would.
+        https: { rejectUnauthorized: this._rejectUnauthorized },
+        timeout: { request: this._timeout },
         headers: {
           "user-agent": this._ua,
           ...(this._cookieHeader() ? { cookie: this._cookieHeader() } : {}),
@@ -337,12 +532,16 @@ export class AkinatorClient {
       const isChallenge =
         body.includes("challenge-platform") || body.includes("Vml0YWwgQVBJIGJsb2NrZWQ");
       if (isChallenge) {
-        throw new Error(
-          `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of JSON. Whether this triggers depends on your IP/network reputation (datacenter and VPN exits are challenged more often); the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`
+        throw new AkinatorError(
+          `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of JSON. Whether this triggers depends on your IP/network reputation (datacenter and VPN exits are challenged more often); the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`,
+          "ANTI_BOT_CHALLENGE",
+          { retryable: false }
         );
       }
-      throw new Error(
-        `Akinator returned HTML instead of JSON on "${endpoint}". This usually means the session expired or your proxy interrupted the request. Try starting a new game.`
+      throw new AkinatorError(
+        `Akinator returned HTML instead of JSON on "${endpoint}". This usually means the session expired or your proxy interrupted the request. Try starting a new game.`,
+        "HTML_RESPONSE",
+        { retryable: false }
       );
     }
     return JSON.parse(trimmed);
@@ -354,15 +553,24 @@ export class AkinatorClient {
       formBody.append(key, String(value));
     }
     if (this._scraperApiKey) {
-      const res = await this._scraperApiCall("POST", url, formBody.toString());
-      this._captureSetCookies(res.headers);
-      return res;
+      try {
+        const res = await this._scraperApiCall("POST", url, formBody.toString());
+        this._captureSetCookies(res.headers);
+        return res;
+      } catch (error) {
+        // POSTs mutate server state; a timeout/drop is ambiguous, so
+        // callers must not blindly retry a state-changing request.
+        throw this._asNetworkError(error, false);
+      }
     }
     await this._init();
     const res = await this._got({
         url,
         method: "POST",
         body: formBody.toString(),
+        // See _get() on TLS verification defaults.
+        https: { rejectUnauthorized: this._rejectUnauthorized },
+        timeout: { request: this._timeout },
         headers: {
           "content-type": "application/x-www-form-urlencoded",
           "user-agent": this._ua,
@@ -372,6 +580,8 @@ export class AkinatorClient {
         followRedirect: options.followRedirect ?? true,
         context: { useHeaderGenerator: false },
         ...(this._proxy ? { proxyUrl: this._proxy } : {}),
+      }).catch((error: unknown) => {
+        throw this._asNetworkError(error, false);
       });
     this._captureSetCookies(res.headers);
     return res;
@@ -385,7 +595,6 @@ export class AkinatorClient {
     this._progression = 0;
     this._question = "";
     this._step = 0;
-    this._initialStep = 0;
     this._stepLastProposition = "";
     this._idProposition = "";
     this._idBaseProposition = "";
@@ -397,23 +606,20 @@ export class AkinatorClient {
     this._won = false;
     this._ko = false;
     this._started = false;
-    this._history = [];
-  }
-
-  private _snapshot(): QuestionSnapshot {
-    return {
-      step: this._step,
-      progression: this._progression,
-      question: this._question,
-      stepLastProposition: this._stepLastProposition,
-      akitude: this._akitude,
-    };
+    this._history = 0;
   }
 
   async start(): Promise<AnswerResult> {
+    return this._withOperationLock(() => this._start());
+  }
+
+  private async _start(): Promise<AnswerResult> {
     const available = AVAILABLE_THEMES[this._language];
     if (!available || !available.includes(this._theme)) {
-      throw new Error(`Theme "${Themes[this._theme]}" is not available for language "${this._language}".`);
+      throw new AkinatorError(
+        `Theme "${Themes[this._theme]}" is not available for language "${this._language}".`,
+        "INVALID_OPTIONS"
+      );
     }
 
     this._clearGameState();
@@ -421,11 +627,11 @@ export class AkinatorClient {
     await this._get(this._url + "/");
 
     const res = await this._post(this._url + "/game", { sid: this._theme, cm: this._childMode });
-    if (res.statusCode !== 200) throw new Error(`HTTP error starting game: ${res.statusCode}`);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error starting game: ${res.statusCode}`, res.statusCode);
 
     const html = String(res.body);
     const session = extractGameValue(html, "session");
-    if (!session) throw new Error("Failed to extract session from HTML response.");
+    if (!session) throw new AkinatorError("Failed to extract session from HTML response.", "INVALID_RESPONSE");
 
     const question = html.match(/<p\b[^>]*\bid=["']question-label["'][^>]*>(.*?)<\/p>/is)?.[1]?.trim() ?? "";
     const initialStepValue = Number(extractGameValue(html, "step"));
@@ -438,7 +644,6 @@ export class AkinatorClient {
     this._question = question;
     this._identifiant = extractGameValue(html, "identifiant") ?? "";
     this._step = Number.isFinite(initialStepValue) ? initialStepValue : 0;
-    this._initialStep = this._step;
     this._progression = Number.isFinite(initialProgressionValue) ? initialProgressionValue : 0;
     this._akitude = akitudeSrc?.split(/[?#]/)[0].split("/").pop() || "defi.png";
     this._started = true;
@@ -451,45 +656,56 @@ export class AkinatorClient {
   }
 
   async answer(answer: Answers): Promise<AnswerResult> {
-    if (!this._started) throw new Error("Game not started. Call start() first.");
-    if (this._won) throw new Error("A guess was already made. Call continue() or submitWin().");
-    if (this._ko) throw new Error("Akinator already gave up. Call start() to begin a new game.");
+    return this._withOperationLock(() => this._answer(answer));
+  }
+
+  private async _answer(answer: Answers): Promise<AnswerResult> {
+    if (!this._started) throw new AkinatorError("Game not started. Call start() first.", "INVALID_STATE");
+    if (this._won) throw new AkinatorError("A guess was already made. Call continue() or submitWin().", "INVALID_STATE");
+    if (this._ko) throw new AkinatorError("Akinator already gave up. Call start() to begin a new game.", "INVALID_STATE");
     if (!Number.isInteger(answer) || answer < Answers.Yes || answer > Answers.ProbablyNot) {
-      throw new Error("Invalid answer. Use an Answers enum value from 0 to 4.");
+      throw new AkinatorError("Invalid answer. Use an Answers enum value from 0 to 4.", "INVALID_STATE");
     }
 
-    const previous = this._snapshot();
     const res = await this._post(this._url + "/answer", {
       step: this._step, progression: this._progression, sid: this._theme,
       cm: this._childMode, answer: answer as number,
       step_last_proposition: this._stepLastProposition, session: this._session,
       ...(this._signature ? { signature: this._signature } : {}),
     });
-    if (res.statusCode !== 200) throw new Error(`HTTP error answering: ${res.statusCode}`);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error answering: ${res.statusCode}`, res.statusCode);
     const result = this._updateResult(this._parseJson(res.body, "/answer"));
-    this._history.push(previous);
+    this._history++;
     return result;
   }
 
   async back(): Promise<AnswerResult> {
-    if (!this._started) throw new Error("Game not started.");
-    if (this._history.length === 0) throw new Error("Cannot go back further. Already on the first question.");
+    return this._withOperationLock(() => this._back());
+  }
+
+  private async _back(): Promise<AnswerResult> {
+    if (!this._started) throw new AkinatorError("Game not started.", "INVALID_STATE");
+    if (this._history === 0) throw new AkinatorError("Cannot go back further. Already on the first question.", "INVALID_STATE");
 
     const res = await this._post(this._url + "/cancel_answer", {
       step: this._step, progression: this._progression, sid: this._theme,
       cm: this._childMode, session: this._session,
       ...(this._signature ? { signature: this._signature } : {}),
     });
-    if (res.statusCode !== 200) throw new Error(`HTTP error going back: ${res.statusCode}`);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error going back: ${res.statusCode}`, res.statusCode);
     const result = this._updateResult(this._parseJson(res.body, "/cancel_answer"));
-    this._history.pop();
+    this._history--;
     return result;
   }
 
   async continue(): Promise<AnswerResult> {
-    if (!this._started) throw new Error("Game not started.");
-    if (this._ko) throw new Error("Akinator already gave up. Call start() to begin a new game.");
-    if (!this._won) throw new Error("No guess to continue from. Game is still in progress.");
+    return this._withOperationLock(() => this._continue());
+  }
+
+  private async _continue(): Promise<AnswerResult> {
+    if (!this._started) throw new AkinatorError("Game not started.", "INVALID_STATE");
+    if (this._ko) throw new AkinatorError("Akinator already gave up. Call start() to begin a new game.", "INVALID_STATE");
+    if (!this._won) throw new AkinatorError("No guess to continue from. Game is still in progress.", "INVALID_STATE");
 
     const res = await this._post(this._url + "/exclude", {
       step: this._step, sid: this._theme, cm: this._childMode,
@@ -497,7 +713,7 @@ export class AkinatorClient {
       ...(this._signature ? { signature: this._signature } : {}),
       forward_answer: 1,
     });
-    if (res.statusCode !== 200) throw new Error(`HTTP error continuing: ${res.statusCode}`);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error continuing: ${res.statusCode}`, res.statusCode);
 
     // Parse and validate before changing any local state. A failed response leaves the win intact.
     const data = this._parseJson(res.body, "/exclude");
@@ -505,8 +721,12 @@ export class AkinatorClient {
   }
 
   async submitWin(): Promise<void> {
-    if (!this._started) throw new Error("Game not started.");
-    if (!this._won) throw new Error("No guess to confirm.");
+    return this._withOperationLock(() => this._submitWin());
+  }
+
+  private async _submitWin(): Promise<void> {
+    if (!this._started) throw new AkinatorError("Game not started.", "INVALID_STATE");
+    if (!this._won) throw new AkinatorError("No guess to confirm.", "INVALID_STATE");
 
     const res = await this._post(this._url + "/choice", {
       sid: this._theme,
@@ -521,13 +741,25 @@ export class AkinatorClient {
     }, { followRedirect: false });
 
     if (res.statusCode !== 200 && res.statusCode !== 302) {
-      throw new Error(`HTTP error confirming win: ${res.statusCode}`);
+      throw this._httpError(`HTTP error confirming win: ${res.statusCode}`, res.statusCode);
     }
   }
 
   private _updateResult(data: any): AnswerResult {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
-      throw new Error("Akinator returned an invalid JSON response.");
+      throw new AkinatorError("Akinator returned an invalid JSON response.", "INVALID_RESPONSE");
+    }
+
+    // A syntactically valid but empty/wrong-shaped payload (e.g. {})
+    // must not mutate state — in particular it must not clear a win
+    // that continue() is about to retry. Genuine game responses always
+    // carry a question, a proposition, or the KO completion marker.
+    const hasShape =
+      Boolean(data.id_proposition) ||
+      data.completion === "KO" ||
+      (typeof data.question === "string" && data.question.length > 0);
+    if (!hasShape) {
+      throw new AkinatorError("Akinator returned an invalid JSON response.", "INVALID_RESPONSE");
     }
 
     this._session = data.session ?? this._session;
@@ -554,6 +786,14 @@ export class AkinatorClient {
       return {
         won: true, ko: false, akitude: this._akitude, step: this._step,
         progression: this._progression, question: this._question, answers: this.answers,
+        guess: {
+          propositionId: Number(this._idProposition),
+          basePropositionId: Number(this._idBaseProposition),
+          submittedBy: this._pseudo,
+          name: this._nameProposition,
+          pictureUrl: this._photo,
+          description: this._descriptionProposition,
+        },
       };
     }
 

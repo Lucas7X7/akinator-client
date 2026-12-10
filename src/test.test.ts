@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { AkinatorClient, Languages, Themes, Answers } from "./index.js";
+import { AkinatorClient, AkinatorError, Languages, Themes, Answers } from "./index.js";
 import { ANSWER_LABELS, AVAILABLE_THEMES } from "./storage.js";
 
 describe("AkinatorClient", () => {
@@ -51,9 +51,13 @@ describe("AkinatorClient", () => {
       expect(client.answers).toEqual(["はい", "いいえ", "わからない", "たぶんはい", "たぶんいいえ"]);
     });
 
-    it("should fallback to English for unknown language", () => {
-      const client = new AkinatorClient({ language: "xx" as Languages });
-      expect(client.answers).toEqual(ANSWER_LABELS[Languages.English]);
+    it("should reject an unknown language in the constructor", () => {
+      expect(() => new AkinatorClient({ language: "xx" as Languages })).toThrow(AkinatorError);
+      try {
+        new AkinatorClient({ language: "xx" });
+      } catch (err) {
+        expect((err as AkinatorError).code).toBe("INVALID_OPTIONS");
+      }
     });
   });
 
@@ -170,6 +174,8 @@ describe("session persistence", () => {
     });
     const data = client.toJSON();
     const restored = AkinatorClient.fromJSON(data);
-    expect(restored.toJSON()).toEqual(data);
+    // The URL is derived from the language on restore, so a client that
+    // was never started (url: "") gains its canonical regional URL.
+    expect(restored.toJSON()).toEqual({ ...data, url: "https://jp.akinator.com" });
   });
 });
