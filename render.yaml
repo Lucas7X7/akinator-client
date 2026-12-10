@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: akinator-client-smoke
+    runtime: node
+    rootDir: render-smoke
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
