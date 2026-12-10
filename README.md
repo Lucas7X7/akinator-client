@@ -7,6 +7,10 @@
 
 A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) game.
 
+> **News:** we just passed **1,000 downloads/month** on npm — thank you!
+>
+> **`continue()` is fixed.** It now works over the default direct transport in normal conditions (no ScraperAPI or proxy needed), the `signature` token is no longer required, and the CommonJS build works again for `require()` users. See [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint).
+
 ## Contents
 
 - [Features](#features)
@@ -20,6 +24,7 @@ A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) g
 - [Languages](#languages)
 - [Themes](#themes)
 - [FAQ](#faq)
+- [Used By](#used-by)
 - [Contributing](#contributing)
 - [Roadmap](#roadmap)
 - [License](#license)
@@ -79,13 +84,13 @@ if (result.won) {
 Akinator's web app is a small state machine. The client reproduces the requests the browser's `scratch.js` makes, so it needs to keep some server-side state consistent. Here is the full flow:
 
 1. `GET /` — loads the page. The server answers with `Set-Cookie` (`SERVERID...`, `GPID`). The client keeps a mini cookie jar and forwards these on every request.
-2. `POST /game` with `sid` (theme) and `cm` (child mode) — returns the question page as **HTML** containing hidden fields `session` and `signature`. These are the game tokens.
-3. `POST /answer` repeatedly — returns **JSON**. Every answer response advances `step` and `progression`, and may rotate `session`/`signature`. The client persists all four from every response (this is what makes `continue()` and the win flow work later).
+2. `POST /game` with `sid` (theme) and `cm` (child mode) — returns the question page as **HTML** containing the hidden `session` field (the game token). A `signature` field may also be present in older pages, but the web client never sends one back and the server does not require it, so it is not needed.
+3. `POST /answer` repeatedly — returns **JSON**. Every answer response advances `step` and `progression`, and may rotate `session`. The client persists both from every response (this is what makes `continue()` and the win flow work later).
 4. `POST /exclude` only after a win (see [continue() and /exclude](#continue-and-the-exclude-endpoint)) — returns JSON with a new guess or question while excluding the previous answer.
 
 A `WinResult` is returned by the `/answer` that guessed right. Its payload also contains the **next `step`**; if you don't persist it, the follow-up `/exclude` request is sent with a stale position and the server rejects it. The client handles this automatically since v1.3.0.
 
-The anti-bot protection only bites at `/exclude`: it serves an HTML "Vital API blocked" page to HTTP clients whose TLS fingerprint doesn't match a real browser, blocking `continue()`. `start()`, `answer()` and `back()` are not affected.
+The anti-bot protection bites only at `/exclude`, and only sometimes: depending on your IP/network reputation it may serve an HTML "Vital API blocked" challenge page instead of JSON, in which case `continue()` throws a descriptive error (with the win state left intact, so you can retry). The default direct transport passes in normal conditions; datacenter and VPN exits are challenged more often. `start()`, `answer()` and `back()` are not affected.
 
 ## API Reference
 
@@ -122,7 +127,7 @@ new AkinatorClient({ language: "en" })
 | `proxy` | `string` | - | HTTP proxy URL (e.g. `http://proxy:8080`) |
 | `retries` | `number` | `3` | Number of retries for safe GET requests only; state-changing POST requests are never retried automatically |
 | `ua` | `string` | Chrome 131 UA | Override the `User-Agent` header |
-| `scraperApiKey` | `string` | - | [ScraperAPI](https://www.scraperapi.com/) key. Routes requests through their sync API so `continue()` works past the anti-bot check (see [transport options](#continue-and-the-exclude-endpoint)) |
+| `scraperApiKey` | `string` | - | [ScraperAPI](https://www.scraperapi.com/) key. Optional fallback: routes requests through their sync API if `/exclude` is challenged from your network (see [transport options](#continue-and-the-exclude-endpoint)) |
 | `scraperApiSession` | `number` | random | Sticky IP session number used with `scraperApiKey` |
 
 ### Methods
@@ -135,7 +140,7 @@ new AkinatorClient({ language: "en" })
 | `continue()` | `Promise<AnswerResult>` | Game not started, no guess | Continue after a wrong guess |
 | `submitWin()` | `Promise<void>` | Game not started, no guess | Confirm a correct guess |
 
-> **Note on `continue()`:** it needs a browser-aware transport (ScraperAPI key or sticky-session proxy), otherwise it throws a descriptive error. See [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint).
+> **Note on `continue()`:** it works with the default direct transport in normal conditions. If your IP/network is challenged by the anti-bot check, it throws a descriptive error and leaves the win state intact so you can retry (optionally via a proxy or ScraperAPI). See [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint).
 
 `back()` uses a serialized local history stack to prevent going past the first question. The server-provided `step` is preserved exactly; it is not decremented locally. `continue()` only changes local state after a valid `/exclude` response has been parsed, so a failed request leaves the previous guess intact.
 
@@ -191,22 +196,26 @@ It fails for **two independent reasons**, and you need to understand both:
 
    ```text
    step=<win response step>&sid=1&cm=false&progression=<last progression>
-   session=<session>&signature=<signature>&forward_answer=1
+   session=<session>&forward_answer=1
    ```
 
+   (This mirrors the web client's `continuePartie()` exactly — note there is no `signature` field.)
+
 2. **`forward_answer`.** The browser always sends `forward_answer: 1` on `/exclude`. The library sends it too (v1.3.0). Sending `/exclude` without it is treated as a different (unsupported) call shape.
-3. **Anti-bot challenge.** `/exclude` is the only endpoint that checks the client before answering. A plain HTTP client (default transport) with a mismatched TLS fingerprint receives an HTML page ("Vital API blocked") instead of JSON, so `continue()` throws a descriptive error.
+3. **Anti-bot challenge.** `/exclude` is the only endpoint that checks the client before answering. Depending on your IP/network reputation, the server may answer with an HTML page ("Vital API blocked") instead of JSON, and `continue()` throws a descriptive error. The default direct transport passes in normal conditions; datacenter and VPN exits are challenged more often. When it happens, the previous win state is preserved, so you can retry `continue()` — for example after restoring the session through a proxy or ScraperAPI transport.
 
 ### Transport options
 
-To make `continue()` work, route the requests through something that presents a consistent browser-like fingerprint:
+The default transport talks directly to `akinator.com` and `continue()` works in normal conditions. Only if `/exclude` is challenged from your network do you need to route through a fallback transport:
 
 | Transport | Enables `continue()` | Behavior |
 |-----------|---------------------|----------|
-| Default (no options) | ❌ throws on `/exclude` | `got-scraping` talks directly to `akinator.com` using Node's TLS. Works for the whole game, but the fingerprint is not a real browser's. |
-| `proxy` (plain HTTP proxy) | depends on the exit node | TCP is routed through the proxy; the TLS handshake happens on the exit side. A generic/datacenter proxy still gets challenged. |
+| Default (no options) | ✅ in normal conditions | `got-scraping` talks directly to `akinator.com`. Whether `/exclude` is challenged depends on your IP/network reputation: residential connections normally pass, datacenter and VPN exits are challenged more often. |
+| `proxy` (plain HTTP proxy) | depends on the exit node | TCP is routed through the proxy; the TLS handshake happens on the exit side. A generic/datacenter proxy may still get challenged. |
 | `proxy` pointing at a [ScraperAPI](https://www.scraperapi.com/) sticky session | ✅ | `http://scraperapi.session_number=123456:KEY@proxy-server.scraperapi.com:8001` — the exit side presents a consistent browser profile and IP, so `/exclude` passes. |
 | `scraperApiKey` (sync API) | ✅ | Every request is a `GET`/`POST` to `api.scraperapi.com?api_key=...&url=<target>&session_number=N`, and cookies are forwarded with `keep_headers`. Same effect as above without a proxy layer. |
+
+If `/exclude` gets challenged, these are fallbacks, not requirements:
 
 ```js
 // Option A – ScraperAPI sync API (simplest)
@@ -223,7 +232,7 @@ Notes that matter in practice:
 - Each request against `pt.akinator.com` costs **1 credit** (verified via the `urlcost` endpoint); a full game plus a `continue()` uses roughly 15-25 credits. No Cloudflare/Turnstile bypass is triggered on this domain.
 - The sync API (**Option A**) does **not** forward a custom `User-Agent`: ScraperAPI returns HTTP 500 when `keep_headers` is combined with a custom UA header, so the client only forwards cookies through that path.
 - Keep the `session_number` sticky across the whole game (the client does this automatically; it picks a random one unless you pass `scraperApiSession`).
-- If you cannot use either transport, recover by starting a fresh game with `start()` — see [Error handling and challenges](#error-handling-and-challenges).
+- If you cannot or do not want to use a fallback transport, a failed `continue()` preserves the win state, so you can simply retry later — or recover by starting a fresh game with `start()` (see [Error handling and challenges](#error-handling-and-challenges)).
 
 ## Error handling and challenges
 
@@ -243,12 +252,13 @@ try {
 } catch (err) {
   console.log(err.message);
   // "Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on
-  //  "/exclude" instead of JSON. A direct HTTP request with a mismatched TLS
-  //  fingerprint cannot pass it. Pass a ScraperAPI key via the "scraperApiKey"
-  //  option (or route through a browser-aware proxy) ..."
+  //  "/exclude" instead of JSON. Whether this triggers depends on your
+  //  IP/network reputation ... the default direct transport normally passes.
+  //  If it keeps happening, retry from a new session, or route through a
+  //  proxy / pass a ScraperAPI key ..."  (and the win state is preserved)
 
-  // Recover: either switch transport and keep playing,
-  // or start over and don't attempt continue().
+  // Recover: retry continue() (optionally restored through a fallback
+  // transport), or start over and don't attempt continue().
   const fresh = new AkinatorClient();
   await fresh.start();
 }
@@ -264,7 +274,7 @@ const aki = new AkinatorClient({ retries: 5 });
 
 **Akinator gives up (`ko`).** `continue()` is not available after KO; call `start()` to begin a new game.
 
-**Wrong guess recovery without a transport.** If you don't have ScraperAPI, treat a wrong guess like a loss and start over:
+**Wrong guess recovery if your network gets challenged.** If `continue()` throws the anti-bot error, treat a wrong guess like a loss and start over:
 
 ```js
 if (akinator.won) {
@@ -322,7 +332,7 @@ if (akinator.ko) {
     await akinator.submitWin();
     console.log("Confirmed!");
   } else {
-    console.log("\nStarting a new game (continue() needs a scraperApiKey or browser-aware proxy)\n");
+    console.log("\nStarting a new game...\n");
     await akinator.start();
     await ask("\nAsk your next character!\n");
   }
@@ -375,7 +385,7 @@ Yes. Any HTTP proxy works during the game:
 new AkinatorClient({ proxy: "http://proxy:8080" })
 ```
 
-To bypass the anti-bot check that protects `continue()`, the proxy's exit node must present a real browser fingerprint (see [Transport options](#continue-and-the-exclude-endpoint)). The validated recipes are a [ScraperAPI](https://www.scraperapi.com/) sticky-session proxy or its sync API key. Each request against `pt.akinator.com` costs 1 credit; a full game with `continue()` uses roughly 15-25 credits.
+If `/exclude` is challenged from your network, a fallback is routing through a proxy whose exit node presents a real browser fingerprint (see [Transport options](#continue-and-the-exclude-endpoint)). The validated recipes are a [ScraperAPI](https://www.scraperapi.com/) sticky-session proxy or its sync API key; each request against `pt.akinator.com` costs 1 credit, so a full game with `continue()` uses roughly 15-25 credits through them. The default direct transport needs no proxy and no credits.
 
 ### Can I resume a game?
 
@@ -397,18 +407,27 @@ const restored = AkinatorClient.fromJSON(
 console.log(restored.question);            // same question, same state
 await restored.answer(Answers.Yes);
 
-// If the restored game was already won, continue() works with a
-// browser-aware transport:
+// If the restored game was already won, continue() works directly —
+// or through a fallback transport if your network is challenged:
 if (restored.won) {
   const next = await restored.continue();
 }
 ```
 
-See `examples/session-persistence.js` (interactive save/resume) and `examples/restore-and-continue.js` (restore then `continue()` with ScraperAPI) for complete examples.
+See `examples/session-persistence.js` (interactive save/resume) and `examples/restore-and-continue.js` (restore then `continue()`, direct by default) for complete examples.
 
 ### Which Node.js version is required?
 
 Node.js 18 or higher.
+
+## Used By
+
+Projects using `akinator-client`:
+
+- **[Akino](https://github.com/adproqwq/Akino)** — A third-party Akinator desktop app (Electron + Vue, Material You design).
+- **[akinator-bot](https://github.com/Miura55/akinator-bot)** — A LINE bot that plays Akinator (Node.js, with AWS DynamoDB).
+
+Using `akinator-client` in your project? Open a pull request to add it here.
 
 ## Contributing
 
