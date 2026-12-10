@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="akinator-client — a fully typed Node.js client for the Akinator game. Session persistence, typed errors, 16 languages.">
+<title>akinator-client — a Node.js client for Akinator</title>
+<style>
+  :root{
+    --paper:#faf8f4; --card:#ffffff; --ink:#1a1512; --muted:#6f675e; --faint:#9b9288;
+    --line:#e6dfd3; --line2:#d8cfbf; --accent:#5b21b6; --amber:#b45309;
+    --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+    --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased}
+  a{color:var(--ink)} code,kbd{font-family:var(--mono);font-size:.82em}
+  code{background:#f1ece2;border:1px solid var(--line);border-radius:5px;padding:1px 5px}
+  .wrap{max-width:1020px;margin:0 auto;padding:0 24px 90px}
+  nav{display:flex;justify-content:space-between;align-items:baseline;padding:26px 0 22px;border-bottom:1px solid var(--line)}
+  .brand{font-family:var(--serif);font-size:22px;font-weight:700;letter-spacing:-.2px;text-decoration:none}
+  .brand sup{font-family:var(--mono);font-size:10px;color:var(--muted);font-weight:400;margin-left:8px;letter-spacing:.08em}
+  .navlinks{display:flex;gap:24px;font-size:13.5px}
+  .navlinks a{color:var(--muted);text-decoration:none}
+  .navlinks a:hover{color:var(--ink)}
+  .eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;color:var(--amber);text-transform:uppercase;margin:56px 0 18px}
+  h1{font-family:var(--serif);font-size:58px;line-height:1.04;font-weight:600;letter-spacing:-.015em;margin:0 0 20px;max-width:720px}
+  h1 em{font-style:italic;color:var(--accent)}
+  .sub{color:var(--muted);font-size:18px;line-height:1.6;max-width:600px;margin:0 0 28px}
+  .cta{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+  .btn{display:inline-flex;align-items:center;gap:8px;text-decoration:none;border-radius:8px;padding:12px 20px;font-size:15px;font-weight:600}
+  .btn.primary{background:var(--ink);color:var(--paper)}
+  .btn.primary:hover{background:#000}
+  .btn.ghost{border:1px solid var(--line2);color:var(--ink)}
+  .btn.ghost:hover{border-color:var(--ink)}
+  .install{display:inline-flex;align-items:center;gap:10px;font-family:var(--mono);font-size:14px;
+    border:1px solid var(--line2);border-radius:8px;padding:11px 14px;background:var(--card);color:var(--ink)}
+  .install button{background:none;border:none;color:var(--muted);cursor:pointer;font-family:var(--mono);font-size:12px;padding:0}
+  .install button:hover{color:var(--ink)}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:44px 0 0}
+  .stat{padding:16px 18px;border-left:1px solid var(--line)}
+  .stat:first-child{border-left:none;padding-left:0}
+  .stat b{font-family:var(--serif);font-size:26px;font-weight:600;display:block}
+  .stat span{color:var(--muted);font-size:12.5px;font-family:var(--mono);letter-spacing:.04em}
+  @media (max-width:720px){.stats{grid-template-columns:repeat(2,1fr)}.stat:nth-child(3){border-left:none;padding-left:0}h1{font-size:40px}}
+  .hero-grid{display:grid;grid-template-columns:1fr;gap:22px;margin-top:34px}
+  .codecard{background:#161210;border:1px solid #2b2320;border-radius:8px;padding:20px 20px 14px}
+  .codecard .cap{display:flex;justify-content:space-between;align-items:center;font-family:var(--mono);font-size:11px;
+    letter-spacing:.14em;color:#8d7f72;text-transform:uppercase;margin-bottom:14px}
+  .codecard .cap button{background:none;border:1px solid #3a2f28;color:#cbb69e;border-radius:6px;
+    font-family:var(--mono);font-size:11px;padding:4px 10px;cursor:pointer;letter-spacing:.04em;text-transform:none}
+  .codecard .cap button:hover{border-color:#d99a2b;color:#ffe9c4}
+  .codecard pre{margin:0;font-family:var(--mono);font-size:13.5px;line-height:1.7;color:#d8cfc2;overflow-x:auto;white-space:pre}
+  .codecard .kw{color:#e8a2c8}.codecard .str{color:#a7d7a0}.codecard .fn{color:#93c5e8}.codecard .cm{color:#77675a}
+  .tabs{display:flex;gap:0;margin-top:22px;border-bottom:1px solid var(--line)}
+  .tab{background:none;border:none;border-bottom:2px solid transparent;color:var(--muted);font-family:var(--mono);
+    font-size:13px;padding:9px 14px;cursor:pointer}
+  .tab.on{color:var(--ink);border-bottom-color:var(--ink)}
+  h2{font-family:var(--serif);font-size:32px;font-weight:600;margin:76px 0 6px}
+  .secnum{display:block;font-family:var(--mono);font-size:12px;color:var(--amber);letter-spacing:.16em;text-transform:uppercase;margin-bottom:10px}
+  .lead{color:var(--muted);font-size:16px;line-height:1.6;margin:0 0 26px;max-width:620px}
+  .featlist{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line)}
+  @media (max-width:720px){.featlist{grid-template-columns:1fr}}
+  .feat{padding:20px 22px 20px 0;border-bottom:1px solid var(--line)}
+  .feat:nth-child(even){padding-left:22px;border-left:1px solid var(--line)}
+  @media (max-width:720px){.feat:nth-child(even){padding-left:0;border-left:none}}
+  .feat h3{margin:0 0 6px;font-size:16px;font-weight:650}
+  .feat h3 .no{font-family:var(--mono);font-size:12px;color:var(--amber);margin-right:10px}
+  .feat p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.6}
+  .protorow{display:grid;grid-template-columns:52px 190px 1fr;gap:16px;padding:16px 0;border-top:1px solid var(--line);align-items:baseline}
+  .protorow:last-child{border-bottom:1px solid var(--line)}
+  @media (max-width:720px){.protorow{grid-template-columns:36px 1fr}.protorow p{grid-column:2}}
+  .protorow .no{font-family:var(--mono);color:var(--amber);font-size:13px}
+  .protorow .ep{font-family:var(--mono);font-size:14px}
+  .protorow p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.6}
+  .ybrow{display:flex;justify-content:space-between;align-items:baseline;gap:20px;padding:20px 0;border-top:1px solid var(--line);text-decoration:none;color:var(--ink)}
+  .ybrow:last-child{border-bottom:1px solid var(--line)}
+  .ybrow b{font-family:var(--serif);font-size:21px;font-weight:600}
+  .ybrow p{margin:3px 0 0;color:var(--muted);font-size:14.5px}
+  .ybrow .arr{font-family:var(--mono);color:var(--faint)}
+  .ybrow:hover .arr{color:var(--ink)}
+  footer{margin-top:84px;border-top:1px solid var(--line);padding-top:22px;color:var(--muted);font-size:13.5px;
+    display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
+  footer a{color:var(--muted);text-decoration:none} footer a:hover{color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <div class="brand">akinator-client<sup>NODE.JS · TYPESCRIPT</sup></div>
+    <div class="navlinks">
+      <a href="#features">Features</a><a href="#protocol">Protocol</a><a href="#code">Code</a><a href="#usedby">Used by</a>
+      <a href="https://www.npmjs.com/package/akinator-client" target="_blank" rel="noopener">npm ↗</a>
+      <a href="https://github.com/Lucas7X7/akinator-client" target="_blank" rel="noopener">GitHub ↗</a>
+    </div>
+  </nav>
+
+  <p class="eyebrow">A Node.js client for the Akinator game</p>
+  <h1>The genie, <em>in your terminal.</em></h1>
+  <p class="sub">A fully typed client covering the whole game — start, answer, back, continue, win —
+  with session persistence, typed errors, and honest handling of the one endpoint behind an anti-bot check.</p>
+  <div class="cta">
+    <a class="btn primary" href="https://www.npmjs.com/package/akinator-client" target="_blank" rel="noopener">Install on npm</a>
+    <a class="btn ghost" href="https://github.com/Lucas7X7/akinator-client" target="_blank" rel="noopener">View on GitHub</a>
+    <span class="install"><span id="install-cmd">npm install akinator-client</span><button id="copy-install" type="button">copy</button></span>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b id="st-version">—</b><span>latest on npm</span></div>
+    <div class="stat"><b id="st-downloads">—</b><span>downloads / month</span></div>
+    <div class="stat"><b>16</b><span>languages</span></div>
+    <div class="stat"><b>3</b><span>themes</span></div>
+  </div>
+
+  <h2 id="code"><span class="secnum">Getting started</span>Three lines to your first answer</h2>
+  <div class="tabs">
+    <button class="tab on" data-tab="ts" type="button">TypeScript</button>
+    <button class="tab" data-tab="js" type="button">JavaScript</button>
+    <button class="tab" data-tab="discord" type="button">Discord</button>
+  </div>
+  <div class="codecard">
+    <div class="cap"><span id="code-filename">game.ts</span><button id="copy-code" type="button">copy</button></div>
+    <pre id="tabcode"></pre>
+  </div>
+
+  <h2 id="features"><span class="secnum">01 · Features</span>Built like a library, not a script</h2>
+  <p class="lead">Everything a bot needs around the game loop. The game itself is the easy part.</p>
+  <div class="featlist">
+    <div class="feat"><h3><span class="no">a</span>Full lifecycle</h3><p><code>start · answer · back · continue · submitWin</code>, with a local history stack so <code>back()</code> never walks off the first question.</p></div>
+    <div class="feat"><h3><span class="no">b</span>Save &amp; resume</h3><p><code>serialize()</code> / <code>deserialize()</code> persist cookies, session and history. Transport credentials are never serialized.</p></div>
+    <div class="feat"><h3><span class="no">c</span>Typed errors</h3><p>Every failure is an <code>AkinatorError</code> with a <code>code</code>, optional <code>statusCode</code> and a <code>retryable</code> flag — branch on data, not on message text.</p></div>
+    <div class="feat"><h3><span class="no">d</span>One operation at a time</h3><p>Concurrent calls on a client reject with <code>INVALID_STATE</code> instead of corrupting the game. One client per game or user.</p></div>
+    <div class="feat"><h3><span class="no">e</span>Direct by default</h3><p><code>continue()</code> works over the direct transport in normal conditions. Proxy and ScraperAPI options remain as fallbacks for challenged networks.</p></div>
+    <div class="feat"><h3><span class="no">f</span>Verified TLS</h3><p>Certificates are verified on direct requests — no inherited insecure defaults from the transport layer.</p></div>
+  </div>
+
+  <h2 id="protocol"><span class="secnum">02 · Protocol</span>Four endpoints, one state machine</h2>
+  <p class="lead">The client reproduces the web client's flow exactly — including where the anti-bot check lives.</p>
+  <div>
+    <div class="protorow"><span class="no">01</span><span class="ep">GET /</span><p>Page load sets the session cookies. The client keeps a small cookie jar and forwards it on every request.</p></div>
+    <div class="protorow"><span class="no">02</span><span class="ep">POST /game</span><p>Theme in, HTML out: hidden <code>session</code> token and the first question. No <code>signature</code> is required.</p></div>
+    <div class="protorow"><span class="no">03</span><span class="ep">POST /answer</span><p>JSON back, advancing <code>step</code> and <code>progression</code> — both persisted from every response, which is what makes <code>continue()</code> work later.</p></div>
+    <div class="protorow"><span class="no">04</span><span class="ep">POST /exclude</span><p>Only after a guess, and the only endpoint behind the anti-bot check — which depends on egress IP reputation and is the only one that can be challenged.</p></div>
+  </div>
+
+  <h2 id="usedby"><span class="secnum">03 · Used by</span>Playing in production</h2>
+  <p class="lead">Projects built on akinator-client.</p>
+  <div>
+    <a class="ybrow" href="https://github.com/adproqwq/Akino" target="_blank" rel="noopener">
+      <span><b>Akino</b><p>A third-party Akinator desktop app — Electron + Vue, Material You design.</p></span><span class="arr">↗</span>
+    </a>
+    <a class="ybrow" href="https://github.com/Miura55/akinator-bot" target="_blank" rel="noopener">
+      <span><b>akinator-bot</b><p>A LINE bot that plays Akinator — Node.js with AWS DynamoDB session storage.</p></span><span class="arr">↗</span>
+    </a>
+  </div>
+
+  <footer>
+    <span>akinator-client — MIT. Not affiliated with Akinator / Elokence.</span>
+    <span><a href="https://www.npmjs.com/package/akinator-client">npm</a> · <a href="https://github.com/Lucas7X7/akinator-client">GitHub</a> · <a href="https://github.com/Lucas7X7/akinator-client/blob/main/CHANGELOG.md">Changelog</a></span>
+  </footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+fetch("https://registry.npmjs.org/akinator-client").then(r=>r.json()).then(j=>{ $("st-version").textContent = "v" + j["dist-tags"].latest; }).catch(()=>{ $("st-version").textContent = "v1.4.0"; });
+fetch("https://api.npmjs.org/downloads/point/last-month/akinator-client").then(r=>r.json()).then(j=>{ $("st-downloads").textContent = j.downloads.toLocaleString("en-US") + "+"; }).catch(()=>{ $("st-downloads").textContent = "1,000+"; });
+
+const SNIPPETS = {
+  ts: { file: "game.ts", code:
+`<span class="kw">import</span> { AkinatorClient, Languages, Themes, Answers } <span class="kw">from</span> <span class="str">"akinator-client"</span>;
+
+<span class="kw">const</span> aki = <span class="kw">new</span> <span class="fn">AkinatorClient</span>({
+  language: Languages.English,
+  theme: Themes.Character,
+  timeout: <span class="str">30000</span>,
+});
+
+<span class="kw">await</span> aki.<span class="fn">start</span>();
+<span class="kw">const</span> r = <span class="kw">await</span> aki.<span class="fn">answer</span>(Answers.Yes);
+<span class="kw">if</span> (r.won) <span class="kw">await</span> aki.<span class="fn">submitWin</span>();
+<span class="cm">// wrong guess? await aki.continue();</span>` },
+  js: { file: "game.js", code:
+`<span class="kw">const</span> { AkinatorClient, Languages, Answers } = <span class="fn">require</span>(<span class="str">"akinator-client"</span>);
+
+<span class="kw">const</span> aki = <span class="kw">new</span> <span class="fn">AkinatorClient</span>({ language: <span class="str">"en"</span> });
+<span class="kw">await</span> aki.<span class="fn">start</span>();
+<span class="kw">await</span> aki.<span class="fn">answer</span>(Answers.Yes);
+console.<span class="fn">log</span>(aki.question, aki.progression);` },
+  discord: { file: "discord.js", code:
+`client.<span class="fn">on</span>(<span class="str">"interactionCreate"</span>, <span class="kw">async</span> (i) =&gt; {
+  <span class="kw">await</span> i.<span class="fn">deferUpdate</span>(); <span class="cm">// acknowledge first!</span>
+  <span class="kw">const</span> r = <span class="kw">await</span> aki.<span class="fn">answer</span>(<span class="fn">map</span>(i.customId));
+  <span class="kw">await</span> i.<span class="fn">editReply</span>(r.won ? guessEmbed() : questionEmbed(r));
+});` },
+};
+let currentTab = "ts";
+function setTab(name){
+  currentTab = name;
+  document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("on", t.dataset.tab===name));
+  $("tabcode").innerHTML = SNIPPETS[name].code;
+  $("code-filename").textContent = SNIPPETS[name].file;
+}
+document.querySelectorAll(".tab").forEach(t=>t.onclick=()=>setTab(t.dataset.tab));
+setTab("ts");
+
+async function copyText(text, btn){
+  try { await navigator.clipboard.writeText(text); const old = btn.textContent; btn.textContent = "copied"; setTimeout(()=>btn.textContent=old, 1400); } catch {}
+}
+$("copy-install").onclick = (e) => copyText("npm install akinator-client", e.currentTarget);
+$("copy-code").onclick = (e) => copyText($("tabcode").innerText, e.currentTarget);
+</script>
+</body>
+</html>
