@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2] - 2026-12-10
+
+### Fixed
+- CommonJS build could not load the ESM-only `got-scraping` dependency at runtime (`require()` of a dynamic `import()`); the CJS output now preserves the native dynamic import, and the exports smoke test exercises client initialization on both builds.
+- Examples under `examples/` were broken by the root `"type": "module"` (`require is not defined`); the folder is now marked as CommonJS.
+- `continue()` works over the default direct transport in normal conditions (no ScraperAPI/proxy needed); the anti-bot challenge on `/exclude` is IP/network-dependent, so proxy/ScraperAPI are now documented strictly as fallbacks. A `signature` token is never required.
+
 ## [Unreleased]
 
 ### Fixed
@@ -10,7 +17,6 @@
 - Prevent automatic retries of state-changing POST requests, avoiding duplicate answers after ambiguous network failures.
 - Preserve ScraperAPI response headers from the first request and forward cookies consistently.
 - Separate ESM and CommonJS package scopes and add runtime entry-point smoke tests.
-- `continue()` works over the default direct transport in normal conditions (no ScraperAPI/proxy needed); the anti-bot challenge on `/exclude` is IP/network-dependent, so the error message now presents proxy/ScraperAPI strictly as a fallback. A `signature` token is never required.
 
 ### Tests and release
 - Add automated coverage for persistence, failed `continue()`, multiple `back()` calls, KO recovery, and POST retry behavior.
