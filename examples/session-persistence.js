@@ -32,6 +32,7 @@ async function main() {
 
   const readline = require("readline");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  rl.on("close", () => process.exit(0)); // stdin EOF (piped input) ends the session cleanly
   const ask = (q) => new Promise((r) => rl.question(q, r));
 
   while (!aki.won && !aki.ko) {
@@ -60,7 +61,7 @@ async function main() {
     }
 
     const result = await aki.answer([Answers.Yes, Answers.No, Answers.IDontKnow, Answers.Probably, Answers.ProbablyNot][idx]);
-    console.log(`\n(${result.step}/100 | ${result.progression.toFixed(1)}%) ${result.question}`);
+    console.log(`\n(${result.progression.toFixed(1)}%) ${result.question}`);
   }
 
   if (aki.ko) {

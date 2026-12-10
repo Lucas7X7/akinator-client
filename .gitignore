@@ -5,6 +5,7 @@ akinator-won-session.json
 
 # Local session data and credentials
 session.json
+akinator-session.json
 *.session.json
 .env
 
