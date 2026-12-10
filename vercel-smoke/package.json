@@ -1,0 +1,13 @@
+{
+  "name": "akinator-client-vercel-smoke",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Smoke-test serverless functions: prove akinator-client (including continue()) works from a hosted datacenter IP.",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "akinator-client": "npm:akinator-client@1.4.0"
+  }
+}
