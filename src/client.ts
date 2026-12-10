@@ -338,7 +338,7 @@ export class AkinatorClient {
         body.includes("challenge-platform") || body.includes("Vml0YWwgQVBJIGJsb2NrZWQ");
       if (isChallenge) {
         throw new Error(
-          `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of JSON. A direct HTTP request with a mismatched TLS fingerprint cannot pass it. Pass a ScraperAPI key via the "scraperApiKey" option (or route through a browser-aware proxy) so the challenge is handled on the provider side, then continue() will work.`
+          `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of JSON. Whether this triggers depends on your IP/network reputation (datacenter and VPN exits are challenged more often); the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`
         );
       }
       throw new Error(

@@ -167,4 +167,35 @@ describe("session state and recovery", () => {
     await expect(client.answer(Answers.Yes)).rejects.toThrow("socket closed");
     expect(mockGotScraping.mock.calls.length - before).toBe(1);
   });
+
+  it("starts and continues without a signature and without any paid transport", async () => {
+    const htmlWithoutSignature =
+      '<input type="hidden" name="session" value="session-1">' +
+      '<p id="question-label">First question?</p>';
+    mockGotScraping.mockResolvedValueOnce(response(""));
+    mockGotScraping.mockResolvedValueOnce(response(htmlWithoutSignature));
+
+    const client = new AkinatorClient({ language: Languages.English });
+    await client.start();
+    expect(client.toJSON().signature).toBeUndefined();
+
+    mockGotScraping.mockResolvedValueOnce(response({
+      id_proposition: "42", name_proposition: "Test character", step: 3, progression: 99,
+    }));
+    await client.answer(Answers.Yes);
+    expect(client.won).toBe(true);
+
+    mockGotScraping.mockResolvedValueOnce(response({
+      step: 5, progression: 40, question: "Next question?", completion: "OK",
+    }));
+    const result = await client.continue();
+    expect(result.question).toBe("Next question?");
+
+    const calls = mockGotScraping.mock.calls;
+    const [excludeOpts] = calls[calls.length - 1] as [Record<string, any>];
+    expect(excludeOpts.url).toContain("/exclude");
+    expect(excludeOpts.body).toContain("forward_answer=1");
+    expect(excludeOpts.body).not.toContain("signature=");
+    expect(excludeOpts.proxyUrl).toBeUndefined();
+  });
 });
