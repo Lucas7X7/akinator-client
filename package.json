@@ -26,10 +26,10 @@
   ],
   "scripts": {
     "build:esm": "tsc -p tsconfig.json",
-    "build:cjs": "tsc -p tsconfig.cjs.json && node -e \"require('node:fs').writeFileSync('dist/cjs/package.json', JSON.stringify({type:'commonjs'}))\"",
+    "build:cjs": "tsc -p tsconfig.cjs.json && node scripts/build-cjs-patch.mjs",
     "build": "npm run build:esm && npm run build:cjs",
     "test": "vitest run src",
-    "test:exports": "node --input-type=module -e \"import('./dist/esm/index.js').then(m => { if (!m.AkinatorClient) process.exit(1); console.log('ESM entry point loaded successfully') })\" && node -e \"const m=require('./dist/cjs/index.js'); if (!m.AkinatorClient) process.exit(1); console.log('CommonJS entry point loaded successfully')\"",
+    "test:exports": "node scripts/test-module-formats.mjs",
     "check": "npm test && npm run build && npm run test:exports",
     "prepublishOnly": "npm run check"
   },
