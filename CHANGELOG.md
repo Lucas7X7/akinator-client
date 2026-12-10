@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+## [1.4.0] - 2026-12-10
+
+### Added
+- `timeout` option (per-request timeout in milliseconds, default 60000) applied to both the direct and ScraperAPI transports.
+- `rejectUnauthorized` option to control TLS certificate verification on direct/proxy requests.
+- Typed errors: all failures throw `AkinatorError` with a machine-readable `code` (`ANTI_BOT_CHALLENGE`, `HTML_RESPONSE`, `HTTP_ERROR` with `statusCode`, `INVALID_STATE`, `INVALID_OPTIONS`, `INVALID_RESPONSE`, `INVALID_SESSION`, `NETWORK_ERROR`) and a `retryable` flag.
+- Operations on a client are serialized: a concurrent second call rejects with `INVALID_STATE` instead of corrupting game state on double-clicks.
+- `WinAnswerResult.guess` carries the proposed character on the winning answer.
+- Session format version (`version: 1` in `toJSON()`); future versions are rejected by `fromJSON()`. Legacy saves (snapshot-array history) still restore.
+- `serialize()` / `AkinatorClient.deserialize()` string forms of `toJSON()`/`fromJSON()`.
+- CI workflow running the full check on push and pull requests (Node 20/22/24).
+
+### Changed
+- Removed dead internal state (`_initialStep`, snapshot objects that were only counted); the persisted back-history is now a plain counter, and the `QuestionSnapshot` type is no longer exported.
+- `winResult` is now `WinResult | undefined` (undefined until the game is won) instead of an empty placeholder object.
+- `AnswerResult` is a discriminated union (`QuestionAnswerResult | WinAnswerResult | KoAnswerResult`).
+- `language` accepts plain string codes (`"en"`, `"pt"`, ...) in addition to the `Languages` enum, and the constructor validates language, theme, `retries` and `timeout` eagerly.
+- `fromJSON()` derives the game URL from the language (never trusts the payload), validates session fields, and explicit options always win over stored ones.
+- Direct/proxy requests verify TLS certificates by default (instead of inheriting got-scraping's `rejectUnauthorized: false`). Exception: when a `proxy` is configured, verification defaults to off because fingerprint proxies terminate TLS with their own certificate — the new `rejectUnauthorized` option forces it on. The ScraperAPI sync path always verified via `fetch`.
+
 ## [1.3.2] - 2026-12-10
 
 ### Fixed
@@ -7,7 +29,7 @@
 - Examples under `examples/` were broken by the root `"type": "module"` (`require is not defined`); the folder is now marked as CommonJS.
 - `continue()` works over the default direct transport in normal conditions (no ScraperAPI/proxy needed); the anti-bot challenge on `/exclude` is IP/network-dependent, so proxy/ScraperAPI are now documented strictly as fallbacks. A `signature` token is never required.
 
-## [Unreleased]
+## [1.3.1] - 2026-11-14
 
 ### Fixed
 - Persist cookies, the ScraperAPI sticky-session number, and the full local navigation history in `toJSON()` / `fromJSON()`.
