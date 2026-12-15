@@ -6,6 +6,9 @@ name: Live smoke test
 
 on:
   workflow_dispatch:
+  schedule:
+    # Daily at 12:00 UTC: catches live protocol/anti-bot breakage early.
+    - cron: "0 12 * * *"
 
 permissions:
   contents: read
