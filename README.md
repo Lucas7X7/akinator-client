@@ -269,8 +269,9 @@ try {
   await akinator.answer(Answers.Yes);
 } catch (err) {
   if (err instanceof AkinatorError && err.code === "ANTI_BOT_CHALLENGE") {
-    // network is challenged — retry the win via a fallback transport,
-    // or tell the user to start a new game
+    // retryable: true — the blocked request never reached Akinator,
+    // so retrying the same call cannot duplicate it. Retry as-is, or
+    // restore the (preserved) win through a fallback transport.
   }
 }
 ```

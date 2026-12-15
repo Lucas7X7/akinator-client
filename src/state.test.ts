@@ -305,9 +305,40 @@ describe("session state and recovery", () => {
     );
     await expect(client.continue()).rejects.toMatchObject({
       code: "ANTI_BOT_CHALLENGE",
-      retryable: false,
+      retryable: true,
     });
     expect(client.won).toBe(true);
+  });
+
+  it("does not let a challenge response poison the cookie jar, and the retry still works", async () => {
+    const client = await startClient(); // jar: SERVERID=server-1
+    mockGotScraping.mockResolvedValueOnce(response({
+      id_proposition: "42", name_proposition: "Test character", step: 3,
+    }));
+    await client.answer(Answers.Yes);
+    expect(client.won).toBe(true);
+
+    mockGotScraping.mockResolvedValueOnce(
+      response(
+        '<html><script src="/cdn-cgi/challenge-platform/x.js"></script>Vml0YWwgQVBJIGJsb2NrZWQ=</html>',
+        200,
+        { "set-cookie": ["__cf_bm=bad-cookie; Path=/; HttpOnly", "SERVERID=hijacked; Path=/"] }
+      )
+    );
+    await expect(client.continue()).rejects.toMatchObject({
+      code: "ANTI_BOT_CHALLENGE",
+      retryable: true,
+    });
+    // The blocker's cookies must not overwrite the working jar.
+    expect(client.toJSON().cookies).toEqual({ SERVERID: "server-1" });
+
+    // The request never reached Akinator, so retrying the same
+    // continue() is safe and now succeeds.
+    mockGotScraping.mockResolvedValueOnce(response({
+      step: 4, progression: 55, question: "Next question?", completion: "OK",
+    }));
+    const result = await client.continue();
+    expect(result.question).toBe("Next question?");
   });
 
   it("winResult is undefined before a win and guess rides along on the win result", async () => {
@@ -343,5 +374,29 @@ describe("session state and recovery", () => {
     const legacy = { ...client.toJSON(), history: [{ step: 1 }, { step: 2 }] };
     const fromLegacy = AkinatorClient.fromJSON(legacy as any);
     expect(fromLegacy.toJSON().history).toBe(2);
+  });
+
+  it("submitWin rejects a challenge page served with 200 and keeps the win for retry", async () => {
+    const client = await startClient();
+    mockGotScraping.mockResolvedValueOnce(response({
+      id_proposition: "42", name_proposition: "Test character", step: 3,
+    }));
+    await client.answer(Answers.Yes);
+    expect(client.won).toBe(true);
+
+    // Cloudflare can serve the challenge page with HTTP 200 — a
+    // status-only check would blindly count it as a confirmed win.
+    mockGotScraping.mockResolvedValueOnce(
+      response('<html><script src="/cdn-cgi/challenge-platform/x.js"></script>Vml0YWwgQVBJIGJsb2NrZWQ=</html>', 200)
+    );
+    await expect(client.submitWin()).rejects.toMatchObject({
+      code: "ANTI_BOT_CHALLENGE",
+      retryable: true,
+    });
+    expect(client.won).toBe(true);
+
+    // A normal redirect is still a successful confirmation.
+    mockGotScraping.mockResolvedValueOnce(response("", 302));
+    await expect(client.submitWin()).resolves.toBeUndefined();
   });
 });

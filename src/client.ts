@@ -501,7 +501,7 @@ export class AkinatorClient {
     if (this._scraperApiKey) {
       return this._requestWithRetry(async () => {
         const res = await this._scraperApiCall("GET", url);
-        this._captureSetCookies(res.headers);
+        this._captureCookies(res.headers, res.body);
         return res.body;
       });
     }
@@ -521,21 +521,36 @@ export class AkinatorClient {
         context: { useHeaderGenerator: false },
         ...(this._proxy ? { proxyUrl: this._proxy } : {}),
       });
-      this._captureSetCookies(res.headers);
+      this._captureCookies(res.headers, res.body);
       return res.body;
     });
+  }
+
+  private _isChallengeBody(body: unknown): boolean {
+    const text = String(body ?? "");
+    return text.includes("challenge-platform") || text.includes("Vml0YWwgQVBJIGJsb2NrZWQ");
+  }
+
+  // Cookies from a challenge response (e.g. a fresh __cf_bm issued by
+  // the block page) must not overwrite the jar that was working —
+  // otherwise the retry sends the blocker's cookie instead of the
+  // session's last good one.
+  private _captureCookies(headers: any, body: unknown): void {
+    if (!this._isChallengeBody(body)) this._captureSetCookies(headers);
   }
 
   private _parseJson(body: string, endpoint: string): any {
     const trimmed = body.trimStart();
     if (trimmed.charAt(0) === "<") {
-      const isChallenge =
-        body.includes("challenge-platform") || body.includes("Vml0YWwgQVBJIGJsb2NrZWQ");
+      const isChallenge = this._isChallengeBody(body);
       if (isChallenge) {
+        // Blocked at the edge: the request never reached Akinator, so
+        // retrying the same payload cannot duplicate it — this is the
+        // one POST where a retry is provably safe.
         throw new AkinatorError(
           `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of JSON. Whether this triggers depends on your IP/network reputation (datacenter and VPN exits are challenged more often); the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`,
           "ANTI_BOT_CHALLENGE",
-          { retryable: false }
+          { retryable: true }
         );
       }
       throw new AkinatorError(
@@ -555,7 +570,7 @@ export class AkinatorClient {
     if (this._scraperApiKey) {
       try {
         const res = await this._scraperApiCall("POST", url, formBody.toString());
-        this._captureSetCookies(res.headers);
+        this._captureCookies(res.headers, res.body);
         return res;
       } catch (error) {
         // POSTs mutate server state; a timeout/drop is ambiguous, so
@@ -583,7 +598,7 @@ export class AkinatorClient {
       }).catch((error: unknown) => {
         throw this._asNetworkError(error, false);
       });
-    this._captureSetCookies(res.headers);
+    this._captureCookies(res.headers, res.body);
     return res;
   }
 
@@ -742,6 +757,18 @@ export class AkinatorClient {
 
     if (res.statusCode !== 200 && res.statusCode !== 302) {
       throw this._httpError(`HTTP error confirming win: ${res.statusCode}`, res.statusCode);
+    }
+
+    // A 200 here is not proof of success: /choice is a form POST whose
+    // legitimate responses are redirects/pages, so a challenge page
+    // served with 200 must not pass as a confirmed win. The blocked
+    // request never reached Akinator, so it is safe to retry.
+    if (this._isChallengeBody(res.body)) {
+      throw new AkinatorError(
+        `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "/choice" instead of confirming the win. Whether this triggers depends on your IP/network reputation; the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`,
+        "ANTI_BOT_CHALLENGE",
+        { retryable: true }
+      );
     }
   }
 
