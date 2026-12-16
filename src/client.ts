@@ -807,19 +807,21 @@ export class AkinatorClient {
     return this._handleQuestion(data);
   }
 
-  private _validateResponse(data: AkinatorResponse): void {
+  private _validateResponse(data: unknown): asserts data is AkinatorResponse {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new AkinatorError("Akinator returned an invalid JSON response.", "INVALID_RESPONSE");
     }
+
+    const response = data as AkinatorResponse;
 
     // A syntactically valid but empty/wrong-shaped payload (e.g. {})
     // must not mutate state — in particular it must not clear a win
     // that continue() is about to retry. Genuine game responses always
     // carry a question, a proposition, or the KO completion marker.
     const hasShape =
-      Boolean(data.id_proposition) ||
-      data.completion === "KO" ||
-      (typeof data.question === "string" && data.question.length > 0);
+      Boolean(response.id_proposition) ||
+      response.completion === "KO" ||
+      (typeof response.question === "string" && response.question.length > 0);
     if (!hasShape) {
       throw new AkinatorError("Akinator returned an invalid JSON response.", "INVALID_RESPONSE");
     }
