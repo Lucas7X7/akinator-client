@@ -158,6 +158,26 @@ function extractGameValue(html: string, field: string): string | undefined {
 
 type GotScraping = typeof import("got-scraping").gotScraping;
 
+/** Shape of the JSON payloads Akinator returns from /answer, /cancel_answer and /exclude. */
+interface AkinatorResponse {
+  session?: string;
+  identifiant?: string;
+  signature?: string;
+  step_last_proposition?: string;
+  step?: number | string;
+  progression?: number | string;
+  akitude?: string;
+  completion?: string;
+  question?: string;
+  id_proposition?: string | number;
+  id_base_proposition?: string | number;
+  name_proposition?: string;
+  description_proposition?: string;
+  pseudo?: string;
+  photo?: string;
+  flag_photo?: number | string;
+}
+
 export class AkinatorClient {
   private _session = "";
   private _signature = "";
@@ -772,7 +792,22 @@ export class AkinatorClient {
     }
   }
 
-  private _updateResult(data: any): AnswerResult {
+  private _updateResult(data: AkinatorResponse): AnswerResult {
+    this._validateResponse(data);
+    this._applySessionData(data);
+
+    if (data.id_proposition) {
+      return this._handleWin(data);
+    }
+
+    if (data.completion === "KO") {
+      return this._handleKo();
+    }
+
+    return this._handleQuestion(data);
+  }
+
+  private _validateResponse(data: AkinatorResponse): void {
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new AkinatorError("Akinator returned an invalid JSON response.", "INVALID_RESPONSE");
     }
@@ -788,7 +823,9 @@ export class AkinatorClient {
     if (!hasShape) {
       throw new AkinatorError("Akinator returned an invalid JSON response.", "INVALID_RESPONSE");
     }
+  }
 
+  private _applySessionData(data: AkinatorResponse): void {
     this._session = data.session ?? this._session;
     this._identifiant = data.identifiant ?? this._identifiant;
     this._signature = data.signature ?? this._signature;
@@ -799,48 +836,67 @@ export class AkinatorClient {
     if (Number.isFinite(step)) this._step = step;
     if (Number.isFinite(progression)) this._progression = progression;
     this._akitude = data.akitude ?? this._akitude;
+  }
 
-    if (data.id_proposition) {
-      this._won = true;
-      this._ko = false;
-      this._idProposition = String(data.id_proposition);
-      this._idBaseProposition = String(data.id_base_proposition ?? "");
-      this._nameProposition = String(data.name_proposition ?? "");
-      this._descriptionProposition = String(data.description_proposition ?? "");
-      this._pseudo = String(data.pseudo ?? "");
-      this._photo = String(data.photo ?? "");
-      this._flagPhoto = Number(data.flag_photo ?? 0);
-      return {
-        won: true, ko: false, akitude: this._akitude, step: this._step,
-        progression: this._progression, question: this._question, answers: this.answers,
-        guess: {
-          propositionId: Number(this._idProposition),
-          basePropositionId: Number(this._idBaseProposition),
-          submittedBy: this._pseudo,
-          name: this._nameProposition,
-          pictureUrl: this._photo,
-          description: this._descriptionProposition,
-        },
-      };
-    }
+  private _baseResult<W extends boolean, K extends boolean>(
+    won: W,
+    ko: K
+  ): { won: W; ko: K; akitude: string; step: number; progression: number } {
+    return {
+      won,
+      ko,
+      akitude: this._akitude,
+      step: this._step,
+      progression: this._progression,
+    };
+  }
 
+  private _handleWin(data: AkinatorResponse): WinAnswerResult {
+    this._won = true;
+    this._ko = false;
+    this._idProposition = String(data.id_proposition);
+    this._idBaseProposition = String(data.id_base_proposition ?? "");
+    this._nameProposition = String(data.name_proposition ?? "");
+    this._descriptionProposition = String(data.description_proposition ?? "");
+    this._pseudo = String(data.pseudo ?? "");
+    this._photo = String(data.photo ?? "");
+    this._flagPhoto = Number(data.flag_photo ?? 0);
+    return {
+      ...this._baseResult(true, false),
+      question: this._question,
+      answers: this.answers,
+      guess: {
+        propositionId: Number(this._idProposition),
+        basePropositionId: Number(this._idBaseProposition),
+        submittedBy: this._pseudo,
+        name: this._nameProposition,
+        pictureUrl: this._photo,
+        description: this._descriptionProposition,
+      },
+    };
+  }
+
+  private _handleKo(): KoAnswerResult {
     this._clearWinResult();
-    if (data.completion === "KO") {
-      this._won = false;
-      this._ko = true;
-      this._question = "";
-      return {
-        won: false, ko: true, akitude: this._akitude, step: this._step,
-        progression: this._progression, question: "", answers: [],
-      };
-    }
+    this._won = false;
+    this._ko = true;
+    this._question = "";
+    return {
+      ...this._baseResult(false, true),
+      question: "",
+      answers: [],
+    };
+  }
 
+  private _handleQuestion(data: AkinatorResponse): QuestionAnswerResult {
+    this._clearWinResult();
     this._won = false;
     this._ko = false;
     this._question = data.question ?? this._question;
     return {
-      won: false, ko: false, akitude: this._akitude, step: this._step,
-      progression: this._progression, question: this._question, answers: this.answers,
+      ...this._baseResult(false, false),
+      question: this._question,
+      answers: this.answers,
     };
   }
 
