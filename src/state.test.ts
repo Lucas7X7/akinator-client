@@ -376,6 +376,49 @@ describe("session state and recovery", () => {
     expect(fromLegacy.toJSON().history).toBe(2);
   });
 
+  it("start() surfaces a challenge on / or /game as ANTI_BOT_CHALLENGE, not a bare HTTP 403", async () => {
+    const challenge = '<html><script src="/cdn-cgi/challenge-platform/x.js"></script>Just a moment...</html>';
+
+    // Challenged already on the homepage GET (e.g. en/ru subdomains).
+    mockGotScraping.mockResolvedValueOnce(response(challenge, 403, { "cf-mitigated": "challenge" }));
+    const client = new AkinatorClient({ language: Languages.English });
+    await expect(client.start()).rejects.toMatchObject({
+      code: "ANTI_BOT_CHALLENGE",
+      retryable: true,
+    });
+    expect(client.started).toBe(false);
+
+    // Homepage passes, but POST /game is challenged with 403.
+    mockGotScraping.mockResolvedValueOnce(response("", 200));
+    mockGotScraping.mockResolvedValueOnce(response(challenge, 403));
+    await expect(client.start()).rejects.toMatchObject({
+      code: "ANTI_BOT_CHALLENGE",
+      retryable: true,
+    });
+    expect(client.started).toBe(false);
+  });
+
+  it("constructor cookies are sent (sanitized) and fromJSON options win over stored ones", async () => {
+    const client = await startClient({
+      ua: "TestBrowser/1.0",
+      cookies: { cf_clearance: "clear-token", "bad;name": "x", evil: "a;b" },
+    });
+    const firstCall = mockGotScraping.mock.calls[0][0] as any;
+    expect(firstCall.headers["user-agent"]).toBe("TestBrowser/1.0");
+    expect(firstCall.headers.cookie).toContain("cf_clearance=clear-token");
+    expect(firstCall.headers.cookie).not.toContain("bad;name");
+    expect(firstCall.headers.cookie).not.toContain("evil");
+    expect(client.toJSON().cookies).toMatchObject({ cf_clearance: "clear-token" });
+
+    const restored = AkinatorClient.deserialize(client.serialize(), {
+      cookies: { SERVERID: "override-1" },
+    });
+    expect(restored.toJSON().cookies).toMatchObject({
+      cf_clearance: "clear-token",
+      SERVERID: "override-1",
+    });
+  });
+
   it("submitWin rejects a challenge page served with 200 and keeps the win for retry", async () => {
     const client = await startClient();
     mockGotScraping.mockResolvedValueOnce(response({

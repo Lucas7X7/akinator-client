@@ -7,22 +7,22 @@
 
 A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) game.
 
-> **v1.3.2:** we just passed **1,000 downloads/month** on npm — thank you! Also, **`continue()` is fixed**: it works over the default direct transport, a `signature` token is no longer required, and the CommonJS build works again for `require()` users. See [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint).
+> **Latest release: v1.4.0** — thank you — we're now at **1.6k downloads/month** on npm! Also, **`continue()` works over the default direct transport** (since v1.3.2; a `signature` token is not required and the CommonJS build works for `require()` users). Heads up: as of Dec 2026 the `en`/`ru` subdomains are currently challenged for plain HTTP clients at `start()`, while the other subdomains pass direct — see [Error handling and challenges](#error-handling-and-challenges). Release notes: [CHANGELOG](https://github.com/Lucas7X7/akinator-client/blob/main/CHANGELOG.md).
 
 ## Contents
 
 - [Features](#features)
+- [Used By](#used-by)
 - [Requirements](#requirements)
 - [Quick Start](#quick-start)
+- [Full Example](#full-example)
 - [How the protocol works](#how-the-protocol-works)
 - [API Reference](#api-reference)
-- [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint)
-- [Error handling and challenges](#error-handling-and-challenges)
-- [Full Example](#full-example)
 - [Languages](#languages)
 - [Themes](#themes)
+- [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint)
+- [Error handling and challenges](#error-handling-and-challenges)
 - [FAQ](#faq)
-- [Used By](#used-by)
 - [Contributing](#contributing)
 - [Roadmap](#roadmap)
 - [License](#license)
@@ -39,9 +39,19 @@ A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) g
 - 👶 Child mode support
 - 💾 Session persistence (save/load games)
 
+## Used By
+
+Projects using `akinator-client`:
+
+- **[Akino](https://github.com/adproqwq/Akino)** — A third-party Akinator desktop app (Electron + Vue, Material You design).
+- **[akinator-bot](https://github.com/Miura55/akinator-bot)** — A LINE bot that plays Akinator (Node.js, with AWS DynamoDB).
+
+Using `akinator-client` in your project? Open a pull request to add it here.
+
 ## Requirements
 
 - Node.js >= 18
+- Node.js only — there is no browser support yet (see Roadmap). Both ESM (`import`) and CommonJS (`require()`) builds are published.
 
 ## Quick Start
 
@@ -78,6 +88,96 @@ if (again.won) {
 }
 ```
 
+The snippets use ESM with top-level `await` — save them as `.mjs` (or set `"type": "module"`), and run with Node or `npx tsx`. CommonJS works too:
+
+```js
+const { AkinatorClient, Languages, Answers, Themes } = require("akinator-client");
+
+async function main() {
+  const akinator = new AkinatorClient({ language: Languages.English, theme: Themes.Character });
+  const first = await akinator.start();
+  console.log(first.question);
+}
+main();
+```
+
+> **Heads-up for `en`/`ru`:** as of Dec 2026 those subdomains are challenged for plain HTTP clients at `start()` from many networks (the other subdomains pass direct). If `start()` throws `ANTI_BOT_CHALLENGE`, see [Error handling and challenges](#error-handling-and-challenges) for the fallbacks (another language, proxy/ScraperAPI, or a `cf_clearance` solver + the `cookies` option).
+
+## Full Example
+
+```js
+import { AkinatorClient, Languages, Answers, Themes } from "akinator-client";
+import readline from "readline";
+
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+const ask = (q) => new Promise((r) => rl.question(q, r));
+
+const akinator = new AkinatorClient({
+  language: Languages.English,
+  theme: Themes.Character,
+});
+
+console.log("Starting game...");
+let result = await akinator.start();
+
+while (!akinator.ko) {
+  if (akinator.won) {
+    const win = akinator.winResult;
+    console.log(`\nAkinator guessed: ${win.name}`);
+    console.log(`Description: ${win.description}`);
+
+    const confirm = await ask("\nCorrect? (y/n): ");
+    if (confirm.trim().toLowerCase() === "y") {
+      await akinator.submitWin();
+      console.log("Confirmed!");
+      break;
+    }
+
+    try {
+      result = await akinator.continue();
+    } catch {
+      console.log("\nCould not continue — starting a new game...\n");
+      result = await akinator.start();
+    }
+    continue;
+  }
+
+  console.log(`\n${result.question}\n`);
+  console.log("0 - Yes | 1 - No | 2 - Don't know | 3 - Probably yes | 4 - Probably no | b - Back");
+  const input = await ask("\nAnswer: ");
+
+  if (input.trim().toLowerCase() === "b") {
+    try {
+      result = await akinator.back();
+    } catch {
+      console.log("\nAlready at the first question.\n");
+    }
+    continue;
+  }
+
+  const idx = parseInt(input, 10);
+  if (isNaN(idx) || idx < 0 || idx > 4) continue;
+
+  const answers = [Answers.Yes, Answers.No, Answers.IDontKnow, Answers.Probably, Answers.ProbablyNot];
+  result = await akinator.answer(answers[idx]);
+  console.log(`\n(${result.progression.toFixed(1)}%)`);
+}
+
+if (akinator.ko) {
+  console.log("Akinator couldn't guess! You won!");
+}
+
+rl.close();
+```
+
+Run with: `npx tsx example.js`
+
+More examples in [`examples/`](https://github.com/Lucas7X7/akinator-client/tree/main/examples):
+
+- [`discord-bot.js`](https://github.com/Lucas7X7/akinator-client/blob/main/examples/discord-bot.js) — Discord bot with buttons, `back()`, and win confirmation
+- [`session-persistence.js`](https://github.com/Lucas7X7/akinator-client/blob/main/examples/session-persistence.js) — interactive save/resume of a game in progress
+- [`restore-and-continue.js`](https://github.com/Lucas7X7/akinator-client/blob/main/examples/restore-and-continue.js) — restore a won session and call `continue()`
+
 ## How the protocol works
 
 Akinator's web app is a small state machine. The client reproduces the requests the browser's `scratch.js` makes, so it needs to keep some server-side state consistent. Here is the full flow:
@@ -89,7 +189,7 @@ Akinator's web app is a small state machine. The client reproduces the requests 
 
 A `WinResult` is returned by the `/answer` that guessed right. Its payload also contains the **next `step`**; if you don't persist it, the follow-up `/exclude` request is sent with a stale position and the server rejects it. The client handles this automatically since v1.3.0.
 
-The anti-bot check bites only at `/exclude` (see [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint)); `start()`, `answer()` and `back()` are not affected.
+The anti-bot check bites at `/exclude` (see [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint)) and, on some language subdomains (`en`/`ru`), already at `start()` — those subdomains are challenged even on `GET /`/`POST /game` from many networks, while the others pass direct. `answer()` and `back()` are normally not affected mid-game.
 
 ## API Reference
 
@@ -128,6 +228,7 @@ new AkinatorClient({ language: "en" })
 | `timeout` | `number` | `60000` | Per-request timeout in milliseconds |
 | `rejectUnauthorized` | `boolean` | `true` direct, `false` with `proxy` | Verify TLS certificates. Fingerprint proxies terminate TLS with their own cert, so verification is off by default when a proxy is set; force it with `rejectUnauthorized: true` |
 | `ua` | `string` | Chrome 131 UA | Override the `User-Agent` header |
+| `cookies` | `Record<string, string>` | - | Initial cookie jar entries (e.g. a browser-harvested `cf_clearance`; set `ua` to that browser's exact UA and replay from the same egress IP) |
 | `scraperApiKey` | `string` | - | [ScraperAPI](https://www.scraperapi.com/) key. Optional fallback: routes requests through their sync API if `/exclude` is challenged from your network (see [transport options](#continue-and-the-exclude-endpoint)) |
 | `scraperApiSession` | `number` | random | Sticky IP session number used with `scraperApiKey` |
 
@@ -135,7 +236,7 @@ new AkinatorClient({ language: "en" })
 
 | Method | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `start()` | `Promise<AnswerResult>` | Theme not available, HTTP error | Start a new game |
+| `start()` | `Promise<AnswerResult>` | Theme not available, HTTP error, anti-bot challenge | Start a new game |
 | `answer(answer)` | `Promise<AnswerResult>` | Game not started, already guessed | Answer the current question |
 | `back()` | `Promise<AnswerResult>` | Game not started, first question | Go back to the previous question |
 | `continue()` | `Promise<AnswerResult>` | Game not started, no guess | Continue after a wrong guess |
@@ -210,6 +311,41 @@ interface WinResult {
 }
 ```
 
+Also exported: `AkinatorOptions` (the constructor options in the table above), `AkinatorErrorCode`, `AnswerResultBase`, and `SessionData` (the `toJSON()` shape restored by `fromJSON()` — treat serialized sessions as secrets). Import any of them as types:
+
+```ts
+import type { AkinatorOptions, SessionData } from "akinator-client";
+```
+
+## Languages
+
+| Code | Language | Available Themes |
+|------|----------|------------------|
+| `ar` | العربية | Character |
+| `cn` | 中文 | Character |
+| `de` | Deutsch | Character, Animals |
+| `en` | English | Character, Animals, Objects |
+| `es` | Español | Character, Animals |
+| `fr` | Français | Character, Animals, Objects |
+| `id` | Bahasa Indonesia | Character |
+| `il` | עברית | Character |
+| `it` | Italiano | Character, Animals |
+| `jp` | 日本語 | Character, Animals |
+| `kr` | 한국어 | Character |
+| `nl` | Nederlands | Character |
+| `pl` | Polski | Character |
+| `pt` | Português | Character |
+| `ru` | Русский | Character |
+| `tr` | Türkçe | Character |
+
+## Themes
+
+| Theme | ID | Description |
+|-------|-----|-------------|
+| `Themes.Character` | 1 | Guess a character (default) |
+| `Themes.Objects` | 2 | Guess an object |
+| `Themes.Animals` | 14 | Guess an animal |
+
 ## continue() and the /exclude endpoint
 
 `continue()` is called after Akinator guessed a character that is **wrong** (`won === true`). It posts to `/exclude`, which re-runs the algorithm excluding that answer and returns either another guess or a fresh question.
@@ -226,14 +362,15 @@ It can fail for three independent reasons:
 1. **Stale `step`.** The win response carries the *next* `step`; the client persists it and sends it on `/exclude`, mirroring the web client's `continuePartie()` body (`step`, `sid`, `cm`, `progression`, `session`, `forward_answer=1` — no `signature` required).
 
 2. **`forward_answer`.** The browser always sends `forward_answer: 1` on `/exclude`. The library sends it too (v1.3.0). Sending `/exclude` without it is treated as a different (unsupported) call shape.
-3. **Anti-bot challenge.** `/exclude` is the only endpoint that checks the client before answering. Depending on your IP/network reputation, the server may answer with an HTML page ("Vital API blocked") instead of JSON, and `continue()` throws a descriptive error. The default direct transport passes in normal conditions; datacenter and VPN exits are challenged more often. When it happens, the previous win state is preserved, so you can retry `continue()` — for example after restoring the session through a proxy or ScraperAPI transport.
+3. **Anti-bot challenge.** `/exclude` is the endpoint that checks the client before answering; on `en`/`ru` the same check already fires at `start()`. Depending on your IP/network reputation and language subdomain, the server may answer with an HTML page ("Vital API blocked") instead of JSON, and `continue()` throws a descriptive error. The default direct transport passes in normal conditions; datacenter and VPN exits are challenged more often. When it happens, the previous win state is preserved, so you can retry `continue()` — for example after restoring the session through a proxy or ScraperAPI transport.
 
 ### Transport options
 
-If `/exclude` is challenged from your network, route through a fallback transport:
+If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, which are currently challenged for plain HTTP clients from most networks — route through a fallback transport:
 
 | Transport | Enables `continue()` | Behavior |
 |-----------|---------------------|----------|
+| External cf-clearance solver ([akinator-cf-solver](https://github.com/Lucas7X7/akinator-cf-solver)) | ✅ `en`/`ru` | A small local/remote service solves the managed challenge in a headless antidetect browser and returns `cf_clearance` + User-Agent + cookies; pass them via the `cookies` and `ua` options (same egress IP the solver used). |
 | Default (no options) | ✅ usually | `got-scraping` talks directly to `akinator.com`; whether `/exclude` is challenged depends on your IP's reputation — see item 3 above. |
 | `proxy` (plain HTTP proxy) | depends on the exit node | TCP is routed through the proxy; the TLS handshake happens on the exit side. A generic/datacenter proxy may still get challenged. |
 | `proxy` pointing at a [ScraperAPI](https://www.scraperapi.com/) sticky session | ✅ | `http://scraperapi.session_number=123456:KEY@proxy-server.scraperapi.com:8001` — the exit side presents a consistent browser profile and IP, so `/exclude` passes. |
@@ -278,7 +415,7 @@ try {
 
 **One operation at a time.** Calls on the same client are serialized: a second concurrent call (e.g. a double-click) rejects immediately with `INVALID_STATE` instead of corrupting the game state. Use one client per game/user.
 
-**Anti-bot challenge (most important).** `continue()` throws whenever `/exclude` answers with HTML:
+**Anti-bot challenge (most important).** Any endpoint can throw it when the server answers with a challenge page instead of the game response — `continue()` on `/exclude`, and `start()` on `en`/`ru`:
 
 ```js
 const aki = new AkinatorClient();
@@ -304,6 +441,25 @@ try {
 }
 ```
 
+**`start()` blocked on `en`/`ru`.** The snippet above recovers a challenged `continue()`; for a challenged `start()` the same fallback transports apply. With a cf-clearance solver service running locally:
+
+```js
+const solve = await (await fetch("http://127.0.0.1:3010/managed", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ url: "https://en.akinator.com/" }),
+})).json();
+
+const aki = new AkinatorClient({
+  language: "en",
+  ua: solve.userAgent,
+  cookies: Object.fromEntries(solve.cookies.map((c) => [c.name, c.value])),
+});
+await aki.start();
+```
+
+The clearance is bound to the egress IP + User-Agent it was minted with and expires — re-solve instead of reusing it from another network, and treat it like a credential.
+
 **Retries.** Transient network errors on the initial page GET are retried (`retries`, default `3`). State-changing POSTs (`/game`, `/answer`, `/cancel_answer`, `/exclude`, `/choice`) are sent once: retrying after a connection drop could apply the same action twice on Akinator. Non-200 responses throw an endpoint-specific HTTP error. Example:
 
 ```js
@@ -314,141 +470,30 @@ const aki = new AkinatorClient({ retries: 5 });
 
 **Akinator gives up (`ko`).** `continue()` is not available after KO; call `start()` to begin a new game.
 
-## Full Example
-
-```js
-import { AkinatorClient, Languages, Answers, Themes } from "akinator-client";
-import readline from "readline";
-
-const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-const ask = (q) => new Promise((r) => rl.question(q, r));
-
-const akinator = new AkinatorClient({
-  language: Languages.English,
-  theme: Themes.Character,
-});
-
-console.log("Starting game...");
-await akinator.start();
-console.log(`\n${akinator.question}\n`);
-
-while (!akinator.won && !akinator.ko) {
-  console.log("0 - Yes | 1 - No | 2 - Don't know | 3 - Probably yes | 4 - Probably no | b - Back");
-  const input = await ask("\nAnswer: ");
-
-  if (input.trim().toLowerCase() === "b") {
-    try {
-      const prev = await akinator.back();
-      console.log(`\n${prev.question}\n`);
-    } catch {
-      console.log("\nAlready at the first question.\n");
-    }
-    continue;
-  }
-
-  const idx = parseInt(input, 10);
-  if (isNaN(idx) || idx < 0 || idx > 4) continue;
-
-  const answers = [Answers.Yes, Answers.No, Answers.IDontKnow, Answers.Probably, Answers.ProbablyNot];
-  const result = await akinator.answer(answers[idx]);
-  console.log(`\n(${result.progression.toFixed(1)}%) ${result.question}\n`);
-}
-
-if (akinator.ko) {
-  console.log("Akinator couldn't guess! You won!");
-} else {
-  while (akinator.won) {
-    const win = akinator.winResult;
-    console.log(`Akinator guessed: ${win.name}`);
-    console.log(`Description: ${win.description}`);
-
-    const confirm = await ask("\nCorrect? (y/n): ");
-    if (confirm.trim().toLowerCase() === "y") {
-      await akinator.submitWin();
-      console.log("Confirmed!");
-      break;
-    }
-
-    try {
-      const next = await akinator.continue();
-      if (next.ko) {
-        console.log("\nAkinator gave up after that guess. You won!");
-        break;
-      }
-      if (!next.won) {
-        // In a real bot, resume the question loop here with next.question.
-        console.log(`\nNew question: ${next.question}\n`);
-        break;
-      }
-      // continue() produced another guess — loop and ask again.
-    } catch {
-      console.log("\nCould not continue — starting a new game...\n");
-      await akinator.start();
-      break;
-    }
-  }
-}
-
-rl.close();
-```
-
-Run with: `npx tsx example.js`
-
-More examples in [`examples/`](examples/):
-
-- [`discord-bot.js`](examples/discord-bot.js) — Discord bot with buttons, `back()`, and win confirmation
-- [`session-persistence.js`](examples/session-persistence.js) — interactive save/resume of a game in progress
-- [`restore-and-continue.js`](examples/restore-and-continue.js) — restore a won session and call `continue()`
-
-## Languages
-
-| Code | Language | Available Themes |
-|------|----------|------------------|
-| `en` | English | Character, Animals, Objects |
-| `fr` | Français | Character, Animals, Objects |
-| `de` | Deutsch | Character, Animals |
-| `es` | Español | Character, Animals |
-| `it` | Italiano | Character, Animals |
-| `jp` | 日本語 | Character, Animals |
-| `pt` | Português | Character |
-| `ar` | العربية | Character |
-| `cn` | 中文 | Character |
-| `il` | עברית | Character |
-| `kr` | 한국어 | Character |
-| `nl` | Nederlands | Character |
-| `pl` | Polski | Character |
-| `ru` | Русский | Character |
-| `tr` | Türkçe | Character |
-| `id` | Bahasa Indonesia | Character |
-
-## Themes
-
-| Theme | ID | Description |
-|-------|-----|-------------|
-| `Themes.Character` | 1 | Guess a character (default) |
-| `Themes.Objects` | 2 | Guess an object |
-| `Themes.Animals` | 14 | Guess an animal |
-
 ## FAQ
 
 ### Does this work behind Cloudflare?
 
-Mostly, yes: `start()`, `answer()` and `back()` normally pass using `got-scraping`'s browser-like TLS/headers. The library does not solve CAPTCHA/Turnstile challenges — if `/exclude` is challenged from your network, `continue()` throws a descriptive error (see [Transport options](#continue-and-the-exclude-endpoint)).
+Mostly, yes: `answer()` and `back()` normally pass using `got-scraping`'s browser-like TLS/headers, and `start()` passes on most subdomains — but `en`/`ru` are currently challenged for plain HTTP clients from many networks. The library does not solve CAPTCHA/Turnstile challenges — if `/exclude` (or `start()` on those subdomains) is challenged from your network, it throws a descriptive `ANTI_BOT_CHALLENGE` error (see [Transport options](#continue-and-the-exclude-endpoint)).
 
 ### Can I use proxies?
 
-Yes. Any HTTP proxy works during the game:
+Yes. Any HTTP/HTTPS proxy works during the game (SOCKS5 is not supported yet — see Roadmap):
 ```js
 new AkinatorClient({ proxy: "http://proxy:8080" })
 ```
 
-If `/exclude` is challenged from your network, see [Transport options](#continue-and-the-exclude-endpoint) for fallback transports (each ScraperAPI request costs 1 credit; a full game plus `continue()` is roughly 15-25 credits). The default direct transport needs no proxy and no credits.
+If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, which are currently challenged for plain HTTP clients from most networks — see [Transport options](#continue-and-the-exclude-endpoint) for fallback transports (each ScraperAPI request costs 1 credit; a full game plus `continue()` is roughly 15-25 credits). The default direct transport needs no proxy and no credits.
+
+### How fast can I call it?
+
+Akinator may throttle or ban abusive rates. Use one client per game/user (calls on a client are serialized anyway), don't parallelize answers on the same client, and keep a human pace between answers instead of hammering the endpoints in a tight loop.
 
 ### Can I resume a game?
 
 Yes. `toJSON()` serializes the game state, cookies, ScraperAPI sticky-session number, and local back-navigation history. `AkinatorClient.fromJSON()` restores those values so you can keep answering, go back, or call `continue()` on a won game.
 
-Transport credentials are deliberately not serialized. Pass `scraperApiKey` and/or `proxy` again in the second argument to `fromJSON()`. Treat the saved JSON as a secret: it contains live session identifiers and cookies.
+Transport credentials are deliberately not serialized. Pass `scraperApiKey` and/or `proxy` again in the second argument to `fromJSON()`. Treat the saved JSON as a secret: it contains live session identifiers and cookies. Note that a restored session also carries its cookies (including any `cf_clearance`) and User-Agent, which are bound to the IP they were minted on — restoring on another machine/network may be challenged again; refresh them there or start fresh.
 
 ```js
 import fs from "node:fs";
@@ -476,15 +521,6 @@ See `examples/session-persistence.js` (interactive save/resume) and `examples/re
 ### Which Node.js version is required?
 
 Node.js 18 or higher.
-
-## Used By
-
-Projects using `akinator-client`:
-
-- **[Akino](https://github.com/adproqwq/Akino)** — A third-party Akinator desktop app (Electron + Vue, Material You design).
-- **[akinator-bot](https://github.com/Miura55/akinator-bot)** — A LINE bot that plays Akinator (Node.js, with AWS DynamoDB).
-
-Using `akinator-client` in your project? Open a pull request to add it here.
 
 ## Contributing
 

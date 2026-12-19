@@ -5,6 +5,10 @@
 ### Fixed
 - `ANTI_BOT_CHALLENGE` errors are now `retryable: true`: a challenged request never reached the server, so retrying the same call cannot duplicate it. Cookies set by a challenge response no longer overwrite the working cookie jar, so the retry sends the last good cookies.
 - `submitWin()` no longer trusts a bare HTTP 200: a challenge page served on `/choice` now throws `ANTI_BOT_CHALLENGE` (retryable) instead of counting as a confirmed win.
+- `start()` and the other endpoints now surface a Cloudflare challenge as retryable `ANTI_BOT_CHALLENGE` instead of a bare `HTTP_ERROR` 403: some language subdomains (`en`/`ru`) are challenged already on `GET /`/`POST /game` from many networks, while the others pass direct.
+
+### Added
+- `cookies` option to seed the cookie jar (e.g. a browser-harvested `cf_clearance`, together with the matching `ua` and the same egress IP it was minted on); entries are sanitized, and explicit `cookies` passed to `fromJSON()` win over stored ones.
 
 ## [1.4.0] - 2026-12-10
 

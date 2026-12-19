@@ -129,12 +129,34 @@ export interface AkinatorOptions {
    */
   rejectUnauthorized?: boolean;
   ua?: string;
+  /**
+   * Initial cookie jar entries, e.g. a `cf_clearance` cookie harvested
+   * from a real browser on the same egress IP. A clearance cookie is
+   * bound to the IP, User-Agent and TLS fingerprint that solved it, so
+   * set `ua` to that browser's exact User-Agent string too.
+   */
+  cookies?: Record<string, string>;
   scraperApiKey?: string;
   scraperApiSession?: number;
 }
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const COOKIE_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+// Cookie names/values end up in a raw Cookie header we build by hand,
+// so anything that could break out of its pair is dropped.
+function sanitizeCookies(input: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return out;
+  for (const [name, value] of Object.entries(input as Record<string, unknown>)) {
+    if (COOKIE_NAME_RE.test(name) && typeof value === "string" && !/[\s;,]/.test(value)) {
+      out[name] = value;
+    }
+  }
+  return out;
+}
 
 function extractGameValue(html: string, field: string): string | undefined {
   const escapedField = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -271,6 +293,7 @@ export class AkinatorClient {
     }
     this._rejectUnauthorized = options.rejectUnauthorized ?? !options.proxy;
     this._ua = options.ua ?? DEFAULT_UA;
+    this._cookies = sanitizeCookies(options.cookies);
     this._scraperApiKey = options.scraperApiKey;
     this._scraperApiSession =
       options.scraperApiSession ?? Math.floor(Math.random() * 1_000_000_000);
@@ -376,17 +399,10 @@ export class AkinatorClient {
     client._pseudo = asString(raw.pseudo);
     client._flagPhoto = asFiniteNumber(raw.flagPhoto);
 
-    const cookieName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-    client._cookies = {};
-    if (raw.cookies && typeof raw.cookies === "object" && !Array.isArray(raw.cookies)) {
-      for (const [name, value] of Object.entries(raw.cookies)) {
-        if (cookieName.test(name) && typeof value === "string") {
-          client._cookies[name] = value;
-        }
-      }
-    }
+    client._cookies = sanitizeCookies(raw.cookies);
 
     // Explicit options always win over values stored in the session.
+    Object.assign(client._cookies, sanitizeCookies(options?.cookies));
     if (options?.scraperApiSession === undefined && Number.isFinite(Number(raw.scraperApiSession))) {
       client._scraperApiSession = Number(raw.scraperApiSession);
     }
@@ -517,12 +533,12 @@ export class AkinatorClient {
     };
   }
 
-  private async _get(url: string): Promise<string> {
+  private async _get(url: string): Promise<{ statusCode: number; body: unknown; headers: any }> {
     if (this._scraperApiKey) {
       return this._requestWithRetry(async () => {
         const res = await this._scraperApiCall("GET", url);
         this._captureCookies(res.headers, res.body);
-        return res.body;
+        return res;
       });
     }
     await this._init();
@@ -542,13 +558,41 @@ export class AkinatorClient {
         ...(this._proxy ? { proxyUrl: this._proxy } : {}),
       });
       this._captureCookies(res.headers, res.body);
-      return res.body;
+      return res;
     });
   }
 
   private _isChallengeBody(body: unknown): boolean {
     const text = String(body ?? "");
     return text.includes("challenge-platform") || text.includes("Vml0YWwgQVBJIGJsb2NrZWQ");
+  }
+
+  // A challenge can arrive with any status (403, or even 200 as an
+  // interstitial), so endpoints must check the body/header before
+  // treating the status code as the verdict. Without this, /game (and
+  // /answer etc. on a challenged network) surfaced a bare HTTP_ERROR
+  // that hid the real cause. Some language subdomains (en/ru) are
+  // challenged far more often than others from the same client.
+  private _assertNotChallenged(
+    res: { statusCode?: number; body: unknown; headers: any },
+    endpoint: string
+  ): void {
+    const mitigated = String(res.headers?.["cf-mitigated"] ?? res.headers?.["Cf-Mitigated"] ?? "");
+    // A successful game page legitimately embeds challenge-platform
+    // scripts, so substring-only detection false-positives on 200s:
+    // require the mitigation header, the interstitial title, or an
+    // error status carrying the challenge markers.
+    const text = String(res.body ?? "");
+    const isChallenge =
+      mitigated.includes("challenge") ||
+      text.includes("Just a moment") ||
+      ((res.statusCode ?? 0) >= 400 && this._isChallengeBody(res.body));
+    if (!isChallenge) return;
+    throw new AkinatorError(
+      `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of the game page. Whether this triggers depends on your IP/network reputation and language subdomain (en/ru are challenged more often); the default direct transport normally passes on the others. If it keeps happening, try another language subdomain, retry from a new session, route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option, or supply a browser-harvested cf_clearance cookie via the "cookies" option together with that browser's exact "ua".`,
+      "ANTI_BOT_CHALLENGE",
+      { retryable: true }
+    );
   }
 
   // Cookies from a challenge response (e.g. a fresh __cf_bm issued by
@@ -659,9 +703,10 @@ export class AkinatorClient {
 
     this._clearGameState();
     this._url = `https://${this._language}.akinator.com`;
-    await this._get(this._url + "/");
+    this._assertNotChallenged(await this._get(this._url + "/"), "/");
 
     const res = await this._post(this._url + "/game", { sid: this._theme, cm: this._childMode });
+    this._assertNotChallenged(res, "/game");
     if (res.statusCode !== 200) throw this._httpError(`HTTP error starting game: ${res.statusCode}`, res.statusCode);
 
     const html = String(res.body);
@@ -708,6 +753,7 @@ export class AkinatorClient {
       step_last_proposition: this._stepLastProposition, session: this._session,
       ...(this._signature ? { signature: this._signature } : {}),
     });
+    this._assertNotChallenged(res, "/answer");
     if (res.statusCode !== 200) throw this._httpError(`HTTP error answering: ${res.statusCode}`, res.statusCode);
     const result = this._updateResult(this._parseJson(res.body, "/answer"));
     this._history++;
@@ -727,6 +773,7 @@ export class AkinatorClient {
       cm: this._childMode, session: this._session,
       ...(this._signature ? { signature: this._signature } : {}),
     });
+    this._assertNotChallenged(res, "/cancel_answer");
     if (res.statusCode !== 200) throw this._httpError(`HTTP error going back: ${res.statusCode}`, res.statusCode);
     const result = this._updateResult(this._parseJson(res.body, "/cancel_answer"));
     this._history--;
@@ -748,6 +795,7 @@ export class AkinatorClient {
       ...(this._signature ? { signature: this._signature } : {}),
       forward_answer: 1,
     });
+    this._assertNotChallenged(res, "/exclude");
     if (res.statusCode !== 200) throw this._httpError(`HTTP error continuing: ${res.statusCode}`, res.statusCode);
 
     // Parse and validate before changing any local state. A failed response leaves the win intact.
@@ -775,14 +823,15 @@ export class AkinatorClient {
       step: this._step,
     }, { followRedirect: false });
 
+    this._assertNotChallenged(res, "/choice");
     if (res.statusCode !== 200 && res.statusCode !== 302) {
       throw this._httpError(`HTTP error confirming win: ${res.statusCode}`, res.statusCode);
     }
 
-    // A 200 here is not proof of success: /choice is a form POST whose
-    // legitimate responses are redirects/pages, so a challenge page
-    // served with 200 must not pass as a confirmed win. The blocked
-    // request never reached Akinator, so it is safe to retry.
+    // A 200 here is still not proof of success: /choice is a form POST
+    // whose legitimate responses are redirects/pages, so a challenge
+    // page served with 200 must not pass as a confirmed win. The
+    // blocked request never reached Akinator, so it is safe to retry.
     if (this._isChallengeBody(res.body)) {
       throw new AkinatorError(
         `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "/choice" instead of confirming the win. Whether this triggers depends on your IP/network reputation; the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`,
