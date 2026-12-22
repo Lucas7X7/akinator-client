@@ -1,11 +1,22 @@
 name: Live smoke test
 
-# Manual only: plays a real game against akinator.com from the
-# GitHub-hosted runner (datacenter egress) to verify that the
-# direct transport — including continue() — works from there.
+# Plays a real game against akinator.com from the GitHub-hosted
+# runner (datacenter egress) to verify that the direct transport —
+# including continue() — works from there. The daily run defaults to
+# Portuguese (en/ru are currently challenged for plain HTTP clients,
+# see issue #10, so English runs as an informational probe that
+# never fails the job); manual runs can pick the primary language.
 
 on:
   workflow_dispatch:
+    inputs:
+      language:
+        description: "Primary smoke language"
+        type: choice
+        default: pt
+        options:
+          - pt
+          - en
   schedule:
     # Daily at 12:00 UTC: catches live protocol/anti-bot breakage early.
     - cron: "0 12 * * *"
@@ -28,3 +39,5 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node scripts/live-smoke.mjs
+        env:
+          LIVE_SMOKE_LANGUAGE: ${{ inputs.language }}
