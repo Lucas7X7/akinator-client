@@ -57,7 +57,7 @@ jobs:
         env:
           CHROME_NO_SANDBOX: "1"
           HEADLESS: "false"
-          timeOut: "120000"
+          timeOut: "60000"
         run: |
           nohup xvfb-run -a --server-args="-screen 0 1280x800x24" node server.mjs > ../solver-server.log 2>&1 &
           for i in $(seq 1 30); do
