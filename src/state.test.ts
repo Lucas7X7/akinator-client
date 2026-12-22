@@ -454,6 +454,45 @@ describe("session state and recovery", () => {
     expect(seen[2].url).toContain("/answer");
   });
 
+  it("cfSolverUrl solves a challenged start once and retries with the solver UA/cookies", async () => {
+    const challenge = '<html><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/x.js"></script></html>';
+    mockGotScraping.mockResolvedValueOnce(response(challenge, 403, { "cf-mitigated": "challenge" }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: true,
+      cf_clearance: "clear-1",
+      userAgent: "SolverUA/1.0",
+      cookies: [
+        { name: "cf_clearance", value: "clear-1", domain: ".akinator.com" },
+        { name: "SERVERID250165", value: "srv-1", domain: "en.akinator.com" },
+        { name: "unrelated", value: "nope", domain: "example.com" },
+      ],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    mockGotScraping.mockResolvedValueOnce(response("", 200));
+    mockGotScraping.mockResolvedValueOnce(response(GAME_HTML));
+
+    const client = new AkinatorClient({ language: Languages.English, cfSolverUrl: "http://127.0.0.1:3010/" });
+    const result = await client.start();
+    expect(result.question).toBe("First question?");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe("http://127.0.0.1:3010/managed");
+    const retryGet = mockGotScraping.mock.calls[1][0] as any;
+    expect(retryGet.headers["user-agent"]).toBe("SolverUA/1.0");
+    expect(retryGet.headers.cookie).toContain("cf_clearance=clear-1");
+    expect(retryGet.headers.cookie).not.toContain("unrelated");
+  });
+
+  it("cfSolverUrl failure surfaces as ANTI_BOT_CHALLENGE without retrying the operation", async () => {
+    const challenge = '<html><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/x.js"></script></html>';
+    mockGotScraping.mockResolvedValueOnce(response(challenge, 403, { "cf-mitigated": "challenge" }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: "nope" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new AkinatorClient({ language: Languages.English, cfSolverUrl: "http://127.0.0.1:3010" });
+    await expect(client.start()).rejects.toMatchObject({ code: "ANTI_BOT_CHALLENGE" });
+    expect(mockGotScraping).toHaveBeenCalledTimes(1);
+  });
+
   it("submitWin rejects a challenge page served with 200 and keeps the win for retry", async () => {
     const client = await startClient();
     mockGotScraping.mockResolvedValueOnce(response({

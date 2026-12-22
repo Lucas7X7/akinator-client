@@ -148,6 +148,16 @@ export interface AkinatorOptions {
    * limiter instance serves every client that passes it.
    */
   beforeRequest?: BeforeRequestHook;
+  /**
+   * Base URL of an external cf-clearance solver service (see the
+   * companion `akinator-cf-solver` repo). When a request is answered
+   * with an anti-bot challenge, the client asks `<cfSolverUrl>/managed`
+   * to solve it, applies the returned User-Agent + cookies, and retries
+   * the operation once. The solver must run on the same egress IP the
+   * client replays from (or behind the same proxy), because
+   * `cf_clearance` is bound to IP + User-Agent + TLS fingerprint.
+   */
+  cfSolverUrl?: string;
   scraperApiKey?: string;
   scraperApiSession?: number;
 }
@@ -264,6 +274,7 @@ export class AkinatorClient {
   private _busy = false;
   private _ua: string;
   private _beforeRequest?: BeforeRequestHook;
+  private _cfSolverUrl?: string;
   private _scraperApiKey?: string;
   private _scraperApiSession: number;
 
@@ -325,6 +336,7 @@ export class AkinatorClient {
     this._ua = options.ua ?? DEFAULT_UA;
     this._cookies = sanitizeCookies(options.cookies);
     this._beforeRequest = options.beforeRequest;
+    this._cfSolverUrl = options.cfSolverUrl?.replace(/\/+$/, "") || undefined;
     this._scraperApiKey = options.scraperApiKey;
     this._scraperApiSession =
       options.scraperApiSession ?? Math.floor(Math.random() * 1_000_000_000);
@@ -632,6 +644,96 @@ export class AkinatorClient {
     );
   }
 
+  // Ask the configured cf-clearance solver service to mint a clearance
+  // for the current language subdomain, then adopt its User-Agent and
+  // cookies. The clearance is bound to the IP that solved it, so the
+  // service must share this client's egress (same machine, or the same
+  // proxy passed via the `proxy` option on both sides).
+  private async _solveChallenge(): Promise<void> {
+    const base = this._cfSolverUrl as string;
+    const target = this._url ? `${this._url}/` : `https://${this._language}.akinator.com/`;
+    let res: Response;
+    try {
+      res = await fetch(`${base}/managed`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: target }),
+        signal: AbortSignal.timeout(this._timeout),
+      });
+    } catch (error) {
+      throw new AkinatorError(
+        `Could not reach the cfSolverUrl service at ${base}: ${error instanceof Error ? error.message : String(error)}`,
+        "ANTI_BOT_CHALLENGE",
+        { retryable: true, cause: error }
+      );
+    }
+    let data: any;
+    try {
+      data = await res.json();
+    } catch {
+      throw new AkinatorError(
+        `cfSolverUrl service at ${base} returned HTTP ${res.status} without a JSON body.`,
+        "ANTI_BOT_CHALLENGE",
+        { retryable: true }
+      );
+    }
+    if (!res.ok || data?.ok !== true) {
+      throw new AkinatorError(
+        `cfSolverUrl service at ${base} failed (HTTP ${res.status})${data?.error ? `: ${data.error}` : ""}`,
+        "ANTI_BOT_CHALLENGE",
+        { retryable: true }
+      );
+    }
+
+    const host = (() => { try { return new URL(target).hostname; } catch { return ""; } })();
+    const jar: Record<string, string> = {};
+    const entries: Array<[string, unknown]> = [];
+    if (Array.isArray(data.cookies)) {
+      for (const c of data.cookies) {
+        if (!c || typeof c !== "object") continue;
+        const domain = String(c.domain ?? "").replace(/^\./, "");
+        if (domain && host && !(host === domain || host.endsWith(`.${domain}`) || domain.endsWith(".akinator.com"))) continue;
+        entries.push([String(c.name), c.value]);
+      }
+    }
+    if (!entries.some(([name]) => name === "cf_clearance") && typeof data.cf_clearance === "string") {
+      entries.push(["cf_clearance", data.cf_clearance]);
+    }
+    if (entries.length === 0 && typeof data.cookieHeader === "string") {
+      for (const pair of data.cookieHeader.split(";")) {
+        const eq = pair.indexOf("=");
+        if (eq > 0) entries.push([pair.slice(0, eq).trim(), pair.slice(eq + 1).trim()]);
+      }
+    }
+    Object.assign(jar, sanitizeCookies(Object.fromEntries(entries)));
+    if (Object.keys(jar).length === 0) {
+      throw new AkinatorError(
+        `cfSolverUrl service at ${base} returned no usable cookies.`,
+        "ANTI_BOT_CHALLENGE",
+        { retryable: true }
+      );
+    }
+    Object.assign(this._cookies, jar);
+    if (typeof data.userAgent === "string" && data.userAgent) {
+      this._ua = data.userAgent;
+    }
+  }
+
+  // A challenged request never reached Akinator (the assert runs before
+  // any state mutation), so retrying the same operation once after a
+  // successful solve cannot duplicate it.
+  private async _withChallengeFallback<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (!this._cfSolverUrl || !(error instanceof AkinatorError) || error.code !== "ANTI_BOT_CHALLENGE") {
+        throw error;
+      }
+      await this._solveChallenge();
+      return operation();
+    }
+  }
+
   // Cookies from a challenge response (e.g. a fresh __cf_bm issued by
   // the block page) must not overwrite the jar that was working —
   // otherwise the retry sends the blocker's cookie instead of the
@@ -732,7 +834,7 @@ export class AkinatorClient {
   }
 
   async start(): Promise<AnswerResult> {
-    return this._withOperationLock(() => this._start());
+    return this._withOperationLock(() => this._withChallengeFallback(() => this._start()));
   }
 
   private async _start(): Promise<AnswerResult> {
@@ -779,7 +881,7 @@ export class AkinatorClient {
   }
 
   async answer(answer: Answers): Promise<AnswerResult> {
-    return this._withOperationLock(() => this._answer(answer));
+    return this._withOperationLock(() => this._withChallengeFallback(() => this._answer(answer)));
   }
 
   private async _answer(answer: Answers): Promise<AnswerResult> {
@@ -804,7 +906,7 @@ export class AkinatorClient {
   }
 
   async back(): Promise<AnswerResult> {
-    return this._withOperationLock(() => this._back());
+    return this._withOperationLock(() => this._withChallengeFallback(() => this._back()));
   }
 
   private async _back(): Promise<AnswerResult> {
@@ -824,7 +926,7 @@ export class AkinatorClient {
   }
 
   async continue(): Promise<AnswerResult> {
-    return this._withOperationLock(() => this._continue());
+    return this._withOperationLock(() => this._withChallengeFallback(() => this._continue()));
   }
 
   private async _continue(): Promise<AnswerResult> {
@@ -847,7 +949,7 @@ export class AkinatorClient {
   }
 
   async submitWin(): Promise<void> {
-    return this._withOperationLock(() => this._submitWin());
+    return this._withOperationLock(() => this._withChallengeFallback(() => this._submitWin()));
   }
 
   private async _submitWin(): Promise<void> {

@@ -231,6 +231,7 @@ new AkinatorClient({ language: "en" })
 | `ua` | `string` | Chrome 131 UA | Override the `User-Agent` header |
 | `cookies` | `Record<string, string>` | - | Initial cookie jar entries (e.g. a browser-harvested `cf_clearance`; set `ua` to that browser's exact UA and replay from the same egress IP) |
 | `beforeRequest` | `(info: { method, url }) => Promise<void> \| void` | - | Awaited before every transport request (including `GET /`). Use it for rate limiting/backoff shared across clients — one limiter closing over many clients serves them all, no private-API patching needed |
+| `cfSolverUrl` | `string` | - | Base URL of a [cf-clearance solver service](https://github.com/Lucas7X7/akinator-cf-solver) (e.g. `http://127.0.0.1:3010`). When a request is challenged, the client asks it to solve, applies the returned User-Agent + cookies, and retries once. The solver must share your egress IP (or `proxy`) |
 | `scraperApiKey` | `string` | - | [ScraperAPI](https://www.scraperapi.com/) key. Optional fallback: routes requests through their sync API if `/exclude` is challenged from your network (see [transport options](#continue-and-the-exclude-endpoint)) |
 | `scraperApiSession` | `number` | random | Sticky IP session number used with `scraperApiKey` |
 
@@ -372,7 +373,7 @@ If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, whi
 
 | Transport | Enables `continue()` | Behavior |
 |-----------|---------------------|----------|
-| External cf-clearance solver ([akinator-cf-solver](https://github.com/Lucas7X7/akinator-cf-solver)) | ✅ `en`/`ru` | A small local/remote service solves the managed challenge in a headless antidetect browser and returns `cf_clearance` + User-Agent + cookies; pass them via the `cookies` and `ua` options (same egress IP the solver used). |
+| External cf-clearance solver ([akinator-cf-solver](https://github.com/Lucas7X7/akinator-cf-solver)) | ✅ `en`/`ru` | A small local/remote service solves the managed challenge in a headless antidetect browser and returns `cf_clearance` + User-Agent + cookies; set `cfSolverUrl` and the client applies them and retries once (same egress IP the solver used). |
 | Default (no options) | ✅ usually | `got-scraping` talks directly to `akinator.com`; whether `/exclude` is challenged depends on your IP's reputation — see item 3 above. |
 | `proxy` (plain HTTP proxy) | depends on the exit node | TCP is routed through the proxy; the TLS handshake happens on the exit side. A generic/datacenter proxy may still get challenged. |
 | `proxy` pointing at a [ScraperAPI](https://www.scraperapi.com/) sticky session | ✅ | `http://scraperapi.session_number=123456:KEY@proxy-server.scraperapi.com:8001` — the exit side presents a consistent browser profile and IP, so `/exclude` passes. |
@@ -443,21 +444,14 @@ try {
 }
 ```
 
-**`start()` blocked on `en`/`ru`.** The snippet above recovers a challenged `continue()`; for a challenged `start()` the same fallback transports apply. With a cf-clearance solver service running locally:
+**`start()` blocked on `en`/`ru`.** The snippet above recovers a challenged `continue()`; for a challenged `start()` the same fallback transports apply. With a cf-clearance solver service running locally, passing `cfSolverUrl` makes the client solve and retry automatically:
 
 ```js
-const solve = await (await fetch("http://127.0.0.1:3010/managed", {
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ url: "https://en.akinator.com/" }),
-})).json();
-
 const aki = new AkinatorClient({
   language: "en",
-  ua: solve.userAgent,
-  cookies: Object.fromEntries(solve.cookies.map((c) => [c.name, c.value])),
+  cfSolverUrl: "http://127.0.0.1:3010",
 });
-await aki.start();
+await aki.start(); // on challenge: solver mints clearance, client adopts UA+cookies and retries once
 ```
 
 The clearance is bound to the egress IP + User-Agent it was minted with and expires — re-solve instead of reusing it from another network, and treat it like a credential.
