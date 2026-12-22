@@ -11,12 +11,14 @@
 import { AkinatorClient, Languages, Themes, Answers } from "../dist/esm/index.js";
 
 const PRIMARY = process.env.LIVE_SMOKE_LANGUAGE || Languages.Portuguese;
+const CF_SOLVER_URL = process.env.LIVE_SMOKE_CF_SOLVER_URL || process.env.CF_SOLVER_URL || "";
 
 async function attempt(n, language = PRIMARY) {
   const aki = new AkinatorClient({
     language,
     theme: Themes.Character,
     timeout: 30000,
+    ...(CF_SOLVER_URL ? { cfSolverUrl: CF_SOLVER_URL } : {}),
   });
   try {
     await aki.start();
