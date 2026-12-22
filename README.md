@@ -230,6 +230,7 @@ new AkinatorClient({ language: "en" })
 | `rejectUnauthorized` | `boolean` | `true` direct, `false` with `proxy` | Verify TLS certificates. Fingerprint proxies terminate TLS with their own cert, so verification is off by default when a proxy is set; force it with `rejectUnauthorized: true` |
 | `ua` | `string` | Chrome 131 UA | Override the `User-Agent` header |
 | `cookies` | `Record<string, string>` | - | Initial cookie jar entries (e.g. a browser-harvested `cf_clearance`; set `ua` to that browser's exact UA and replay from the same egress IP) |
+| `beforeRequest` | `(info: { method, url }) => Promise<void> \| void` | - | Awaited before every transport request (including `GET /`). Use it for rate limiting/backoff shared across clients — one limiter closing over many clients serves them all, no private-API patching needed |
 | `scraperApiKey` | `string` | - | [ScraperAPI](https://www.scraperapi.com/) key. Optional fallback: routes requests through their sync API if `/exclude` is challenged from your network (see [transport options](#continue-and-the-exclude-endpoint)) |
 | `scraperApiSession` | `number` | random | Sticky IP session number used with `scraperApiKey` |
 
@@ -312,7 +313,7 @@ interface WinResult {
 }
 ```
 
-Also exported: `AkinatorOptions` (the constructor options in the table above), `AkinatorErrorCode`, `AnswerResultBase`, and `SessionData` (the `toJSON()` shape restored by `fromJSON()` — treat serialized sessions as secrets). Import any of them as types:
+Also exported: `AkinatorOptions` (the constructor options in the table above), `BeforeRequestHook` / `BeforeRequestInfo` (the `beforeRequest` option), `AkinatorErrorCode`, `AnswerResultBase`, and `SessionData` (the `toJSON()` shape restored by `fromJSON()` — treat serialized sessions as secrets). Import any of them as types:
 
 ```ts
 import type { AkinatorOptions, SessionData } from "akinator-client";

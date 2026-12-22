@@ -141,9 +141,23 @@ export interface AkinatorOptions {
    * set `ua` to that browser's exact User-Agent string too.
    */
   cookies?: Record<string, string>;
+  /**
+   * Awaited before every transport request (including the initial
+   * `GET /`). Use it for rate limiting/backoff shared across many
+   * clients: the hook closes over your own limiter, so a single
+   * limiter instance serves every client that passes it.
+   */
+  beforeRequest?: BeforeRequestHook;
   scraperApiKey?: string;
   scraperApiSession?: number;
 }
+
+export interface BeforeRequestInfo {
+  method: "GET" | "POST";
+  url: string;
+}
+
+export type BeforeRequestHook = (info: BeforeRequestInfo) => Promise<void> | void;
 
 const DEFAULT_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -249,6 +263,7 @@ export class AkinatorClient {
   private _rejectUnauthorized: boolean;
   private _busy = false;
   private _ua: string;
+  private _beforeRequest?: BeforeRequestHook;
   private _scraperApiKey?: string;
   private _scraperApiSession: number;
 
@@ -309,6 +324,7 @@ export class AkinatorClient {
     this._rejectUnauthorized = options.rejectUnauthorized ?? !options.proxy;
     this._ua = options.ua ?? DEFAULT_UA;
     this._cookies = sanitizeCookies(options.cookies);
+    this._beforeRequest = options.beforeRequest;
     this._scraperApiKey = options.scraperApiKey;
     this._scraperApiSession =
       options.scraperApiSession ?? Math.floor(Math.random() * 1_000_000_000);
@@ -555,6 +571,7 @@ export class AkinatorClient {
   private async _get(url: string): Promise<{ statusCode: number; body: unknown; headers: any }> {
     if (this._scraperApiKey) {
       return this._requestWithRetry(async () => {
+        await this._beforeRequest?.({ method: "GET", url });
         const res = await this._scraperApiCall("GET", url);
         this._captureCookies(res.headers, res.body);
         return res;
@@ -562,6 +579,7 @@ export class AkinatorClient {
     }
     await this._init();
     return this._requestWithRetry(async () => {
+      await this._beforeRequest?.({ method: "GET", url });
       const res = await this._got({
         url,
         throwHttpErrors: false,
@@ -652,6 +670,7 @@ export class AkinatorClient {
     }
     if (this._scraperApiKey) {
       try {
+        await this._beforeRequest?.({ method: "POST", url });
         const res = await this._scraperApiCall("POST", url, formBody.toString());
         this._captureCookies(res.headers, res.body);
         return res;
@@ -662,6 +681,11 @@ export class AkinatorClient {
       }
     }
     await this._init();
+    try {
+      await this._beforeRequest?.({ method: "POST", url });
+    } catch (error) {
+      throw this._asNetworkError(error, false);
+    }
     const res = await this._got({
         url,
         method: "POST",

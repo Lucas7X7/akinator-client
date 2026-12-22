@@ -437,6 +437,23 @@ describe("session state and recovery", () => {
     });
   });
 
+  it("beforeRequest runs before every transport request, in order", async () => {
+    const seen: Array<{ method: string; url: string }> = [];
+    const client = await startClient({
+      beforeRequest: async (info) => { seen.push(info); },
+    });
+    expect(seen.map((s) => s.method)).toEqual(["GET", "POST"]);
+    expect(seen[0].url).toContain(".akinator.com/");
+    expect(seen[1].url).toContain("/game");
+
+    mockGotScraping.mockResolvedValueOnce(response({
+      step: 2, progression: 10, question: "Second question?",
+    }));
+    await client.answer(Answers.Yes);
+    expect(seen.map((s) => s.method)).toEqual(["GET", "POST", "POST"]);
+    expect(seen[2].url).toContain("/answer");
+  });
+
   it("submitWin rejects a challenge page served with 200 and keeps the win for retry", async () => {
     const client = await startClient();
     mockGotScraping.mockResolvedValueOnce(response({
