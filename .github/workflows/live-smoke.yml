@@ -47,6 +47,8 @@ jobs:
       - run: npm run build
       - name: Install CloakBrowser (solver browser)
         run: python3 -m pip install cloakbrowser==0.3.32 && python3 -m cloakbrowser install
+      - name: Locate CloakBrowser binary
+        run: echo "CLOAK_BIN=$(find ~/.cloakbrowser -name chrome -type f | head -n 1)" >> "$GITHUB_ENV"
       - name: Install solver dependencies
         working-directory: solver
         run: npm install --ignore-scripts
