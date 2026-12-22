@@ -45,6 +45,7 @@ Projects using `akinator-client`:
 
 - **[Akino](https://github.com/adproqwq/Akino)** — A third-party Akinator desktop app (Electron + Vue, Material You design).
 - **[akinator-bot](https://github.com/Miura55/akinator-bot)** — A LINE bot that plays Akinator (Node.js, with AWS DynamoDB).
+- **[chiru-san-bot](https://github.com/chirusanrestart/chiru-san-bot)** — A Brazilian WhatsApp bot (Baileys) with interactive characters and sticker creation.
 
 Using `akinator-client` in your project? Open a pull request to add it here.
 
@@ -397,7 +398,7 @@ Notes that matter in practice:
 
 The client throws `Error`s with actionable messages. A few realistic patterns:
 
-All errors are `AkinatorError` (extends `Error`) with a machine-readable `code` — `ANTI_BOT_CHALLENGE`, `HTML_RESPONSE`, `HTTP_ERROR` (with `statusCode`), `INVALID_STATE`, `INVALID_OPTIONS`, `INVALID_RESPONSE`, `INVALID_SESSION`, `NETWORK_ERROR` — plus a `retryable` flag, so bots can branch without parsing message text:
+All errors are `AkinatorError` (extends `Error`) with a machine-readable `code` — `ANTI_BOT_CHALLENGE`, `HTML_RESPONSE`, `HTTP_ERROR` (with `statusCode`), `INVALID_STATE`, `INVALID_OPTIONS`, `INVALID_RESPONSE`, `INVALID_SESSION`, `NETWORK_ERROR` — plus a `retryable` flag and, when the server sends a `Retry-After` header, a `retryAfter` in seconds to back off by, so bots can branch without parsing message text:
 
 ```js
 import { AkinatorError } from "akinator-client";

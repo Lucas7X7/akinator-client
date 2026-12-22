@@ -9,6 +9,7 @@
 
 ### Added
 - `cookies` option to seed the cookie jar (e.g. a browser-harvested `cf_clearance`, together with the matching `ua` and the same egress IP it was minted on); entries are sanitized, and explicit `cookies` passed to `fromJSON()` win over stored ones.
+- `AkinatorError.retryAfter` (seconds, parsed from the `Retry-After` response header when present) so callers can back off without digging into transport-specific error shapes.
 
 ## [1.4.0] - 2026-12-10
 

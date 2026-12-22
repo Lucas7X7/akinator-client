@@ -6,17 +6,22 @@ export class AkinatorError extends Error {
   readonly code: AkinatorErrorCode;
   readonly statusCode?: number;
   readonly retryable: boolean;
+  /** Seconds to wait before retrying, parsed from a `Retry-After` response header when the server sent one. */
+  readonly retryAfter?: number;
 
   constructor(
     message: string,
     code: AkinatorErrorCode,
-    options: { statusCode?: number; retryable?: boolean; cause?: unknown } = {}
+    options: { statusCode?: number; retryable?: boolean; cause?: unknown; retryAfter?: number } = {}
   ) {
     super(message);
     this.name = "AkinatorError";
     this.code = code;
     this.statusCode = options.statusCode;
     this.retryable = options.retryable ?? false;
+    if (options.retryAfter !== undefined && Number.isFinite(options.retryAfter) && options.retryAfter >= 0) {
+      this.retryAfter = options.retryAfter;
+    }
     if (options.cause !== undefined) {
       (this as { cause?: unknown }).cause = options.cause;
     }
@@ -156,6 +161,16 @@ function sanitizeCookies(input: unknown): Record<string, string> {
     }
   }
   return out;
+}
+
+// Retry-After can be delta-seconds or an HTTP-date; normalize to seconds.
+function parseRetryAfter(headers: any): number | undefined {
+  const raw = headers?.["retry-after"] ?? headers?.["Retry-After"];
+  if (raw === undefined || raw === null) return undefined;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs >= 0) return secs;
+  const date = Date.parse(String(raw));
+  return Number.isFinite(date) ? Math.max(0, (date - Date.now()) / 1000) : undefined;
 }
 
 function extractGameValue(html: string, field: string): string | undefined {
@@ -436,19 +451,23 @@ export class AkinatorClient {
     }
   }
 
-  private _httpError(message: string, statusCode: number): AkinatorError {
+  private _httpError(message: string, statusCode: number, headers?: any): AkinatorError {
     return new AkinatorError(message, "HTTP_ERROR", {
       statusCode,
       retryable: statusCode === 429 || statusCode >= 500,
+      retryAfter: parseRetryAfter(headers),
     });
   }
 
   private _asNetworkError(error: unknown, retryable: boolean): AkinatorError {
     if (error instanceof AkinatorError) return error;
+    const retryAfter = parseRetryAfter(
+      (error as any)?.response?.headers ?? (error as any)?.headers
+    );
     return new AkinatorError(
       error instanceof Error ? error.message : String(error),
       "NETWORK_ERROR",
-      { retryable, cause: error }
+      { retryable, cause: error, retryAfter }
     );
   }
 
@@ -591,7 +610,7 @@ export class AkinatorClient {
     throw new AkinatorError(
       `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of the game page. Whether this triggers depends on your IP/network reputation and language subdomain (en/ru are challenged more often); the default direct transport normally passes on the others. If it keeps happening, try another language subdomain, retry from a new session, route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option, or supply a browser-harvested cf_clearance cookie via the "cookies" option together with that browser's exact "ua".`,
       "ANTI_BOT_CHALLENGE",
-      { retryable: true }
+      { retryable: true, retryAfter: parseRetryAfter(res.headers) }
     );
   }
 
@@ -707,7 +726,7 @@ export class AkinatorClient {
 
     const res = await this._post(this._url + "/game", { sid: this._theme, cm: this._childMode });
     this._assertNotChallenged(res, "/game");
-    if (res.statusCode !== 200) throw this._httpError(`HTTP error starting game: ${res.statusCode}`, res.statusCode);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error starting game: ${res.statusCode}`, res.statusCode, res.headers);
 
     const html = String(res.body);
     const session = extractGameValue(html, "session");
@@ -754,7 +773,7 @@ export class AkinatorClient {
       ...(this._signature ? { signature: this._signature } : {}),
     });
     this._assertNotChallenged(res, "/answer");
-    if (res.statusCode !== 200) throw this._httpError(`HTTP error answering: ${res.statusCode}`, res.statusCode);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error answering: ${res.statusCode}`, res.statusCode, res.headers);
     const result = this._updateResult(this._parseJson(res.body, "/answer"));
     this._history++;
     return result;
@@ -774,7 +793,7 @@ export class AkinatorClient {
       ...(this._signature ? { signature: this._signature } : {}),
     });
     this._assertNotChallenged(res, "/cancel_answer");
-    if (res.statusCode !== 200) throw this._httpError(`HTTP error going back: ${res.statusCode}`, res.statusCode);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error going back: ${res.statusCode}`, res.statusCode, res.headers);
     const result = this._updateResult(this._parseJson(res.body, "/cancel_answer"));
     this._history--;
     return result;
@@ -796,7 +815,7 @@ export class AkinatorClient {
       forward_answer: 1,
     });
     this._assertNotChallenged(res, "/exclude");
-    if (res.statusCode !== 200) throw this._httpError(`HTTP error continuing: ${res.statusCode}`, res.statusCode);
+    if (res.statusCode !== 200) throw this._httpError(`HTTP error continuing: ${res.statusCode}`, res.statusCode, res.headers);
 
     // Parse and validate before changing any local state. A failed response leaves the win intact.
     const data = this._parseJson(res.body, "/exclude");
@@ -825,7 +844,7 @@ export class AkinatorClient {
 
     this._assertNotChallenged(res, "/choice");
     if (res.statusCode !== 200 && res.statusCode !== 302) {
-      throw this._httpError(`HTTP error confirming win: ${res.statusCode}`, res.statusCode);
+      throw this._httpError(`HTTP error confirming win: ${res.statusCode}`, res.statusCode, res.headers);
     }
 
     // A 200 here is still not proof of success: /choice is a form POST
@@ -836,7 +855,7 @@ export class AkinatorClient {
       throw new AkinatorError(
         `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "/choice" instead of confirming the win. Whether this triggers depends on your IP/network reputation; the default direct transport normally passes. If it keeps happening, retry from a new session, or route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option.`,
         "ANTI_BOT_CHALLENGE",
-        { retryable: true }
+        { retryable: true, retryAfter: parseRetryAfter(res.headers) }
       );
     }
   }

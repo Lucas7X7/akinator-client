@@ -310,6 +310,24 @@ describe("session state and recovery", () => {
     expect(client.won).toBe(true);
   });
 
+  it("exposes retryAfter seconds parsed from the Retry-After header", async () => {
+    const client = await startClient();
+
+    mockGotScraping.mockResolvedValueOnce(response("rate limited", 429, { "retry-after": "2" }));
+    const limited = await client.answer(Answers.Yes).catch((e) => e);
+    expect(limited).toMatchObject({ code: "HTTP_ERROR", statusCode: 429, retryable: true, retryAfter: 2 });
+
+    const date = new Date(Date.now() + 3000).toUTCString();
+    mockGotScraping.mockResolvedValueOnce(response("server error", 503, { "retry-after": date }));
+    const dated = await client.answer(Answers.Yes).catch((e) => e);
+    expect(dated.retryAfter).toBeLessThanOrEqual(3);
+    expect(dated.retryAfter).toBeGreaterThanOrEqual(1);
+
+    mockGotScraping.mockResolvedValueOnce(response("server error", 503));
+    const plain = await client.answer(Answers.Yes).catch((e) => e);
+    expect(plain.retryAfter).toBeUndefined();
+  });
+
   it("does not let a challenge response poison the cookie jar, and the retry still works", async () => {
     const client = await startClient(); // jar: SERVERID=server-1
     mockGotScraping.mockResolvedValueOnce(response({
