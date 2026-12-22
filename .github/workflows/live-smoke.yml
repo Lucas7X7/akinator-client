@@ -54,6 +54,8 @@ jobs:
         run: npm install --ignore-scripts
       - name: Start cf-clearance solver
         working-directory: solver
+        env:
+          CHROME_NO_SANDBOX: "1"
         run: |
           nohup node server.mjs > ../solver-server.log 2>&1 &
           for i in $(seq 1 30); do
