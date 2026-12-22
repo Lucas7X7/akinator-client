@@ -658,7 +658,9 @@ export class AkinatorClient {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url: target }),
-        signal: AbortSignal.timeout(this._timeout),
+        // Solving takes longer than a normal request (browser launch +
+        // challenge); don't reuse the per-request timeout for it.
+        signal: AbortSignal.timeout(Math.max(this._timeout, 180_000)),
       });
     } catch (error) {
       throw new AkinatorError(
