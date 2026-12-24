@@ -10,9 +10,10 @@
 // mobile transport instead (no solver involved): the default
 // "auto" transport falls back to mobile when the web start is
 // challenged, and transport:"mobile" plays the whole game over
-// Akinator's mobile JSON API. The solver-backed English probe
-// stays informational only (datacenter egress + headless browser
-// solving is flaky there).
+// Akinator's mobile JSON API. A solver-backed English probe
+// (transport:"web" + CF_SOLVER_URL) stays informational only and
+// runs solely when a solver is provided externally; CI no longer
+// installs one.
 import { AkinatorClient, Languages, Themes, Answers } from "../dist/esm/index.js";
 
 const PRIMARY = process.env.LIVE_SMOKE_LANGUAGE || Languages.Portuguese;
@@ -80,8 +81,15 @@ if (PRIMARY !== Languages.English) {
   enMobileOk = await attempt("en-mobile", Languages.English, { transport: "mobile", useSolver: false });
   console.log(`en mobile gate: ${enMobileOk ? "PASS" : "FAIL"}`);
 
-  const enOk = await attempt("en-probe", Languages.English);
-  console.log(`en solver probe (informational, see #10): ${enOk ? "PASS" : "blocked/failed (known issue, not gating)"}`);
+  if (CF_SOLVER_URL) {
+    // Pin web so the probe actually exercises the solver path
+    // (with "auto" the mobile fallback would win first). Only runs
+    // when a solver was provided externally; CI no longer installs one.
+    const enOk = await attempt("en-probe", Languages.English, { transport: "web" });
+    console.log(`en solver probe (informational, see #10): ${enOk ? "PASS" : "blocked/failed (known issue, not gating)"}`);
+  } else {
+    console.log("en solver probe: skipped (no CF_SOLVER_URL configured)");
+  }
 }
 
 const passed = primaryOk && enMobileOk;

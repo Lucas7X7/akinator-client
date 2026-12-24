@@ -6,10 +6,10 @@ name: Live smoke test
 # Portuguese on the web transport (en/ru web subdomains are
 # currently challenged for plain HTTP clients, see issue #10), and
 # gates English through the mobile transport (no solver involved).
-# The solver-backed English probe remains informational only.
-# A local cf-clearance solver (akinator-cf-solver + CloakBrowser)
-# is started next to the smoke test so the English probe (and a
-# manually selected English primary) can go through the solver.
+# No cf-clearance solver is installed here anymore: with the mobile
+# fallback in place, the daily run never needs one (the solver path
+# is covered by unit tests, and can still be probed manually by
+# running akinator-cf-solver next to scripts/live-smoke.mjs).
 
 on:
   workflow_dispatch:
@@ -38,41 +38,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: Lucas7X7/akinator-cf-solver
-          path: solver
       - name: Show egress IP
         run: echo "egress=$(curl -s https://ifconfig.me)"
       - run: npm ci
       - run: npm run build
-      - name: Install CloakBrowser (solver browser)
-        run: python3 -m pip install cloakbrowser==0.3.32 && python3 -m cloakbrowser install
-      - name: Locate CloakBrowser binary
-        run: echo "CLOAK_BIN=$(find ~/.cloakbrowser -name chrome -type f | head -n 1)" >> "$GITHUB_ENV"
-      - name: Install solver dependencies
-        working-directory: solver
-        run: npm install --ignore-scripts
-      - name: Start cf-clearance solver
-        working-directory: solver
-        env:
-          CHROME_NO_SANDBOX: "1"
-          HEADLESS: "false"
-          timeOut: "60000"
-        run: |
-          nohup xvfb-run -a --server-args="-screen 0 1280x800x24" node server.mjs > ../solver-server.log 2>&1 &
-          for i in $(seq 1 30); do
-            if curl -fs http://127.0.0.1:3010/health >/dev/null 2>&1; then
-              echo "solver healthy"
-              break
-            fi
-            sleep 2
-          done
-          curl -fs http://127.0.0.1:3010/health || (cat ../solver-server.log; exit 1)
       - run: node scripts/live-smoke.mjs
         env:
           LIVE_SMOKE_LANGUAGE: ${{ inputs.language }}
-          LIVE_SMOKE_CF_SOLVER_URL: http://127.0.0.1:3010
-      - name: Dump solver log on failure
-        if: failure()
-        run: cat solver-server.log || true
