@@ -102,7 +102,7 @@ async function main() {
 main();
 ```
 
-> **Heads-up for `en`/`ru`:** as of Dec 2026 those subdomains are challenged for plain HTTP clients at `start()` from many networks (the other subdomains pass direct). If `start()` throws `ANTI_BOT_CHALLENGE`, see [Error handling and challenges](#error-handling-and-challenges) for the fallbacks (another language, proxy/ScraperAPI, or a `cf_clearance` solver + the `cookies` option).
+> **Heads-up for `en`/`ru`:** as of Dec 2026 those subdomains are challenged for plain HTTP clients at `start()` from many networks (the other subdomains pass direct). If `start()` throws `ANTI_BOT_CHALLENGE`, see [Error handling and challenges](#error-handling-and-challenges) for the fallbacks (another language, the mobile API transport, proxy/ScraperAPI, or a `cf_clearance` solver + the `cookies` option).
 
 ## Full Example
 
@@ -232,6 +232,7 @@ new AkinatorClient({ language: "en" })
 | `cookies` | `Record<string, string>` | - | Initial cookie jar entries (e.g. a browser-harvested `cf_clearance`; set `ua` to that browser's exact UA and replay from the same egress IP) |
 | `beforeRequest` | `(info: { method, url }) => Promise<void> \| void` | - | Awaited before every transport request (including `GET /`). Use it for rate limiting/backoff shared across clients — one limiter closing over many clients serves them all, no private-API patching needed |
 | `cfSolverUrl` | `string` | - | Base URL of a [cf-clearance solver service](https://github.com/Lucas7X7/akinator-cf-solver) (e.g. `http://127.0.0.1:3010`). When a request is challenged, the client asks it to solve, applies the returned User-Agent + cookies, and retries once. The solver must share your egress IP (or `proxy`) |
+| `transport` | `"web" \| "mobile" \| "auto"` | `"auto"` | Backend selection. `"web"` = the website protocol; `"mobile"` = Akinator's mobile JSON API (the app's WS servers, not behind the web challenge); `"auto"` = web first, mobile fallback when the web `start()` is challenged. The backend used is exposed as `client.activeTransport` and persisted in saved sessions |
 | `scraperApiKey` | `string` | - | [ScraperAPI](https://www.scraperapi.com/) key. Optional fallback: routes requests through their sync API if `/exclude` is challenged from your network (see [transport options](#continue-and-the-exclude-endpoint)) |
 | `scraperApiSession` | `number` | random | Sticky IP session number used with `scraperApiKey` |
 
@@ -373,6 +374,7 @@ If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, whi
 
 | Transport | Enables `continue()` | Behavior |
 |-----------|---------------------|----------|
+| Mobile API transport (`transport: "mobile"`, or `"auto"` fallback) | ✅ `en`/`ru` | Plays the whole game over Akinator's mobile JSON API (the app's WS servers) instead of the website, where the managed challenge lives. With the default `"auto"`, a challenged web `start()` falls back to mobile automatically, before any solver is consulted; the backend is chosen at `start()` and locked for the game (`client.activeTransport`). |
 | External cf-clearance solver ([akinator-cf-solver](https://github.com/Lucas7X7/akinator-cf-solver)) | ✅ `en`/`ru` | A small local/remote service solves the managed challenge in a headless antidetect browser and returns `cf_clearance` + User-Agent + cookies; set `cfSolverUrl` and the client applies them and retries once (same egress IP the solver used). |
 | Default (no options) | ✅ usually | `got-scraping` talks directly to `akinator.com`; whether `/exclude` is challenged depends on your IP's reputation — see item 3 above. |
 | `proxy` (plain HTTP proxy) | depends on the exit node | TCP is routed through the proxy; the TLS handshake happens on the exit side. A generic/datacenter proxy may still get challenged. |

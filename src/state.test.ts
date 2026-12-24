@@ -399,7 +399,7 @@ describe("session state and recovery", () => {
 
     // Challenged already on the homepage GET (e.g. en/ru subdomains).
     mockGotScraping.mockResolvedValueOnce(response(challenge, 403, { "cf-mitigated": "challenge" }));
-    const client = new AkinatorClient({ language: Languages.English });
+    const client = new AkinatorClient({ language: Languages.English, transport: "web" });
     await expect(client.start()).rejects.toMatchObject({
       code: "ANTI_BOT_CHALLENGE",
       retryable: true,
@@ -471,7 +471,7 @@ describe("session state and recovery", () => {
     mockGotScraping.mockResolvedValueOnce(response("", 200));
     mockGotScraping.mockResolvedValueOnce(response(GAME_HTML));
 
-    const client = new AkinatorClient({ language: Languages.English, cfSolverUrl: "http://127.0.0.1:3010/" });
+    const client = new AkinatorClient({ language: Languages.English, cfSolverUrl: "http://127.0.0.1:3010/", transport: "web" });
     const result = await client.start();
     expect(result.question).toBe("First question?");
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -488,7 +488,7 @@ describe("session state and recovery", () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: "nope" }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const client = new AkinatorClient({ language: Languages.English, cfSolverUrl: "http://127.0.0.1:3010" });
+    const client = new AkinatorClient({ language: Languages.English, cfSolverUrl: "http://127.0.0.1:3010", transport: "web" });
     await expect(client.start()).rejects.toMatchObject({ code: "ANTI_BOT_CHALLENGE" });
     expect(mockGotScraping).toHaveBeenCalledTimes(1);
   });

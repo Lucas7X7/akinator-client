@@ -1,6 +1,7 @@
 export { AkinatorClient, AkinatorError } from "./client.js";
 export type {
   AkinatorOptions,
+  AkinatorTransport,
   BeforeRequestHook,
   BeforeRequestInfo,
   AkinatorErrorCode,

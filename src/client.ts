@@ -1,4 +1,18 @@
+import { randomBytes } from "node:crypto";
 import { Languages, LanguageCode, Themes, Answers, AVAILABLE_THEMES, ANSWER_LABELS, REGIONS } from "./storage.js";
+import {
+  MOBILE_HEADERS,
+  INSTANCES_URL,
+  MOBILE_GUESS_THRESHOLD,
+  getCachedInstances,
+  storeInstances,
+  classifyMobileCompletion,
+  parseInstancesXml,
+  parseIdentification,
+  parseProposal,
+  unescapeHtml,
+  type MobileProposal,
+} from "./mobile.js";
 
 export type { LanguageCode };
 
@@ -27,6 +41,19 @@ export class AkinatorError extends Error {
     }
   }
 }
+
+/**
+ * Which backend plays the game:
+ * - "web": the website protocol (https://<lang>.akinator.com). Some
+ *   subdomains (en/ru as of Dec 2026) answer plain HTTP clients with
+ *   a Cloudflare managed challenge there.
+ * - "mobile": Akinator's mobile JSON API (the app's WS servers),
+ *   which is not behind that web challenge.
+ * - "auto" (default): web first; if starting on the web is answered
+ *   with an anti-bot challenge, fall back to mobile before giving up
+ *   (and before the cfSolverUrl solver retry).
+ */
+export type AkinatorTransport = "web" | "mobile" | "auto";
 
 export type AkinatorErrorCode =
   | "ANTI_BOT_CHALLENGE"
@@ -115,6 +142,13 @@ export interface SessionData {
    * fromJSON() accepts both shapes and reads only its length.
    */
   history?: number;
+  /** Backend the saved game is played on ("mobile" games carry the fields below). */
+  activeTransport?: "web" | "mobile";
+  mobileBaseUrl?: string;
+  mobileChannel?: string;
+  mobileUid?: string;
+  mobileElementId?: string;
+  mobileExcludedIds?: string[];
 }
 
 export interface AkinatorOptions {
@@ -158,6 +192,12 @@ export interface AkinatorOptions {
    * `cf_clearance` is bound to IP + User-Agent + TLS fingerprint.
    */
   cfSolverUrl?: string;
+  /**
+   * Backend selection: "web" (website protocol), "mobile"
+   * (Akinator's mobile JSON API), or "auto" (default: web first,
+   * mobile fallback when the web start is challenged).
+   */
+  transport?: AkinatorTransport;
   scraperApiKey?: string;
   scraperApiSession?: number;
 }
@@ -275,6 +315,14 @@ export class AkinatorClient {
   private _ua: string;
   private _beforeRequest?: BeforeRequestHook;
   private _cfSolverUrl?: string;
+  private _transport: AkinatorTransport;
+  private _activeTransport?: "web" | "mobile";
+  private _mobileBaseUrl = "";
+  private _mobileChannel = "";
+  private _mobileUid = "";
+  private _mobileElementId = "";
+  private _mobileExcludedIds = new Set<string>();
+  private _mobileUnusable = false;
   private _scraperApiKey?: string;
   private _scraperApiSession: number;
 
@@ -290,6 +338,8 @@ export class AkinatorClient {
   get language(): Languages { return this._language; }
   get theme(): Themes { return this._theme; }
   get childMode(): boolean { return this._childMode; }
+  /** Backend the current game runs on; undefined before the first successful start(). */
+  get activeTransport(): "web" | "mobile" | undefined { return this._activeTransport; }
 
   get answers(): string[] {
     return ANSWER_LABELS[this._language] ?? ANSWER_LABELS[Languages.English];
@@ -337,6 +387,13 @@ export class AkinatorClient {
     this._cookies = sanitizeCookies(options.cookies);
     this._beforeRequest = options.beforeRequest;
     this._cfSolverUrl = options.cfSolverUrl?.replace(/\/+$/, "") || undefined;
+    this._transport = options.transport ?? "auto";
+    if (!["web", "mobile", "auto"].includes(this._transport)) {
+      throw new AkinatorError(
+        `Invalid transport "${String(options.transport)}". Expected "web", "mobile" or "auto".`,
+        "INVALID_OPTIONS"
+      );
+    }
     this._scraperApiKey = options.scraperApiKey;
     this._scraperApiSession =
       options.scraperApiSession ?? Math.floor(Math.random() * 1_000_000_000);
@@ -371,6 +428,16 @@ export class AkinatorClient {
       scraperApiSession: this._scraperApiSession,
       userAgent: this._ua,
       history: this._history,
+      ...(this._activeTransport ? { activeTransport: this._activeTransport } : {}),
+      ...(this._activeTransport === "mobile"
+        ? {
+            mobileBaseUrl: this._mobileBaseUrl,
+            mobileChannel: this._mobileChannel,
+            mobileUid: this._mobileUid,
+            mobileElementId: this._mobileElementId,
+            mobileExcludedIds: [...this._mobileExcludedIds],
+          }
+        : {}),
     };
   }
 
@@ -456,6 +523,23 @@ export class AkinatorClient {
     client._history = Array.isArray(raw.history)
       ? raw.history.length
       : Math.max(0, Math.floor(asFiniteNumber(raw.history)));
+
+    // Restore the backend a saved mobile game was started on; without
+    // this, answer()/back()/etc. would talk to the wrong servers.
+    if (raw.activeTransport === "mobile" || asString(raw.mobileBaseUrl)) {
+      client._activeTransport = "mobile";
+      client._mobileBaseUrl = asString(raw.mobileBaseUrl);
+      client._mobileChannel = asString(raw.mobileChannel);
+      client._mobileUid = asString(raw.mobileUid);
+      client._mobileElementId = asString(raw.mobileElementId);
+      client._mobileExcludedIds = new Set(
+        Array.isArray(raw.mobileExcludedIds)
+          ? raw.mobileExcludedIds.filter((v: unknown) => typeof v === "string" && v)
+          : []
+      );
+    } else if (raw.activeTransport === "web") {
+      client._activeTransport = "web";
+    }
     return client;
   }
 
@@ -580,35 +664,45 @@ export class AkinatorClient {
     };
   }
 
-  private async _get(url: string): Promise<{ statusCode: number; body: unknown; headers: any }> {
+  // Single-attempt GET. Mobile mutating calls (answer/choice/exclusion
+  // are GETs on that API) must use this: retrying after a drop could
+  // apply the same answer twice, exactly like web POSTs.
+  private async _getOnce(
+    url: string,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ statusCode: number; body: unknown; headers: any }> {
     if (this._scraperApiKey) {
-      return this._requestWithRetry(async () => {
-        await this._beforeRequest?.({ method: "GET", url });
-        const res = await this._scraperApiCall("GET", url);
-        this._captureCookies(res.headers, res.body);
-        return res;
-      });
-    }
-    await this._init();
-    return this._requestWithRetry(async () => {
       await this._beforeRequest?.({ method: "GET", url });
-      const res = await this._got({
-        url,
-        throwHttpErrors: false,
-        // got-scraping defaults to rejectUnauthorized:false; verify
-        // the server certificate like a normal HTTPS client would.
-        https: { rejectUnauthorized: this._rejectUnauthorized },
-        timeout: { request: this._timeout },
-        headers: {
-          "user-agent": this._ua,
-          ...(this._cookieHeader() ? { cookie: this._cookieHeader() } : {}),
-        },
-        context: { useHeaderGenerator: false },
-        ...(this._proxy ? { proxyUrl: this._proxy } : {}),
-      });
+      const res = await this._scraperApiCall("GET", url);
       this._captureCookies(res.headers, res.body);
       return res;
+    }
+    await this._init();
+    await this._beforeRequest?.({ method: "GET", url });
+    const res = await this._got({
+      url,
+      throwHttpErrors: false,
+      // got-scraping defaults to rejectUnauthorized:false; verify
+      // the server certificate like a normal HTTPS client would.
+      https: { rejectUnauthorized: this._rejectUnauthorized },
+      timeout: { request: this._timeout },
+      headers: {
+        "user-agent": this._ua,
+        ...(this._cookieHeader() ? { cookie: this._cookieHeader() } : {}),
+        ...(extraHeaders ?? {}),
+      },
+      context: { useHeaderGenerator: false },
+      ...(this._proxy ? { proxyUrl: this._proxy } : {}),
     });
+    this._captureCookies(res.headers, res.body);
+    return res;
+  }
+
+  private async _get(
+    url: string,
+    extraHeaders?: Record<string, string>
+  ): Promise<{ statusCode: number; body: unknown; headers: any }> {
+    return this._requestWithRetry(() => this._getOnce(url, extraHeaders));
   }
 
   private _isChallengeBody(body: unknown): boolean {
@@ -638,7 +732,7 @@ export class AkinatorClient {
       ((res.statusCode ?? 0) >= 400 && this._isChallengeBody(res.body));
     if (!isChallenge) return;
     throw new AkinatorError(
-      `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of the game page. Whether this triggers depends on your IP/network reputation and language subdomain (en/ru are challenged more often); the default direct transport normally passes on the others. If it keeps happening, try another language subdomain, retry from a new session, route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option, or supply a browser-harvested cf_clearance cookie via the "cookies" option together with that browser's exact "ua".`,
+      `Akinator served an anti-bot challenge ("Vital API blocked"/Cloudflare) on "${endpoint}" instead of the game page. Whether this triggers depends on your IP/network reputation and language subdomain (en/ru are challenged more often); the default direct transport normally passes on the others. If it keeps happening, try another language subdomain, retry from a new session, route through a proxy / pass a ScraperAPI key via the "scraperApiKey" option, supply a browser-harvested cf_clearance cookie via the "cookies" option together with that browser's exact "ua", or play over the mobile API with { transport: "mobile" }.`,
       "ANTI_BOT_CHALLENGE",
       { retryable: true, retryAfter: parseRetryAfter(res.headers) }
     );
@@ -833,6 +927,448 @@ export class AkinatorClient {
     this._ko = false;
     this._started = false;
     this._history = 0;
+    this._activeTransport = undefined;
+    this._mobileBaseUrl = "";
+    this._mobileChannel = "";
+    this._mobileUid = "";
+    this._mobileElementId = "";
+    this._mobileExcludedIds = new Set<string>();
+    this._mobileUnusable = false;
+  }
+
+  // ---- mobile transport -------------------------------------------------
+  // Akinator's mobile JSON API on WS servers (srvXX.akinator.com),
+  // discovered via the instances directory. Not behind the web
+  // host's Cloudflare managed challenge, so en/ru work over plain
+  // HTTP there. Mutating calls are GETs on this API and are issued
+  // exactly once (see _getOnce): a drop after the server applied the
+  // change is ambiguous, so the game is marked unusable instead of
+  // blindly retrying.
+
+  private _assertMobileUsable(): void {
+    if (this._mobileUnusable) {
+      throw new AkinatorError(
+        "A previous mobile request had an uncertain outcome and the game state can no longer be trusted. Call start() to begin a new game.",
+        "INVALID_STATE"
+      );
+    }
+  }
+
+  private _mobileStateParams(extra: Record<string, string> = {}): Record<string, string> {
+    return {
+      base: "0",
+      channel: this._mobileChannel || "0",
+      session: this._session,
+      signature: this._signature,
+      ...extra,
+    };
+  }
+
+  private async _mobileRequest(
+    path: string,
+    params: Record<string, string>,
+    options: { mutating: boolean }
+  ): Promise<any> {
+    const query = new URLSearchParams(params).toString();
+    const url = `${this._mobileBaseUrl}/${path}?${query}`;
+    let res: { statusCode: number; body: unknown; headers: any };
+    try {
+      res = await this._getOnce(url, MOBILE_HEADERS);
+    } catch (error) {
+      if (options.mutating) {
+        this._mobileUnusable = true;
+        throw new AkinatorError(
+          `Mobile "${path}" request may have been applied, but its outcome is unknown. Call start() to begin a new game.`,
+          "INVALID_STATE",
+          { cause: error }
+        );
+      }
+      throw this._asNetworkError(error, true);
+    }
+    if (res.statusCode !== 200) {
+      if (options.mutating) this._mobileUnusable = true;
+      throw this._httpError(`HTTP error calling mobile "${path}": ${res.statusCode}`, res.statusCode, res.headers);
+    }
+    let data: unknown;
+    try {
+      data = JSON.parse(String(res.body ?? ""));
+    } catch (error) {
+      if (options.mutating) this._mobileUnusable = true;
+      throw new AkinatorError(`Akinator mobile API returned invalid JSON on "${path}".`, "INVALID_RESPONSE", {
+        cause: error,
+      });
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      if (options.mutating) this._mobileUnusable = true;
+      throw new AkinatorError(`Akinator mobile API returned an invalid response on "${path}".`, "INVALID_RESPONSE");
+    }
+    return data;
+  }
+
+  private _mobileTimeoutError(path: string): AkinatorError {
+    this._mobileUnusable = true;
+    return new AkinatorError(
+      `The mobile session timed out on "${path}". Call start() to begin a new game.`,
+      "INVALID_STATE"
+    );
+  }
+
+  private async _resolveMobileServers(): Promise<string[]> {
+    const key = `${this._language}|${this._theme}`;
+    const cached = getCachedInstances();
+    if (cached) return cached.get(key) ?? [];
+    const res = await this._get(INSTANCES_URL, MOBILE_HEADERS);
+    if (res.statusCode !== 200) {
+      throw this._httpError(`HTTP error loading the mobile server directory: ${res.statusCode}`, res.statusCode, res.headers);
+    }
+    const map = parseInstancesXml(String(res.body ?? ""));
+    if (map.size === 0) {
+      throw new AkinatorError("Akinator's mobile server directory was empty or unparseable.", "INVALID_RESPONSE");
+    }
+    storeInstances(map);
+    return map.get(key) ?? [];
+  }
+
+  private _applyMobileQuestion(parameters: any): void {
+    if (!parameters || typeof parameters !== "object" || typeof parameters.question !== "string") {
+      throw new AkinatorError("Akinator mobile response is missing a question.", "INVALID_RESPONSE");
+    }
+    const step = Number(parameters.step);
+    const progression = Number(parameters.progression);
+    if (!Number.isFinite(step) || !Number.isFinite(progression)) {
+      throw new AkinatorError("Akinator mobile response included an invalid step/progression.", "INVALID_RESPONSE");
+    }
+    const ident = parseIdentification(parameters.identification);
+    if (ident) {
+      this._session = ident.session;
+      this._signature = ident.signature;
+      this._mobileChannel = ident.channel;
+    }
+    this._question = unescapeHtml(parameters.question);
+    this._step = step;
+    this._progression = progression;
+    this._clearWinResult();
+    this._won = false;
+    this._ko = false;
+    this._mobileElementId = "";
+  }
+
+  private _applyMobileProposal(proposal: MobileProposal): "win" | "ko" {
+    if (proposal.blocked) {
+      this._clearWinResult();
+      this._won = false;
+      this._ko = true;
+      this._question = "";
+      this._mobileElementId = "";
+      return "ko";
+    }
+    this._idProposition = proposal.id;
+    this._idBaseProposition = proposal.baseId;
+    this._nameProposition = proposal.name;
+    this._descriptionProposition = proposal.description;
+    this._photo = proposal.photo;
+    this._pseudo = proposal.pseudo;
+    this._flagPhoto = proposal.flagPhoto;
+    this._mobileElementId = proposal.id;
+    this._stepLastProposition = String(this._step);
+    this._won = true;
+    this._ko = false;
+    return "win";
+  }
+
+  private _mobileWinResult(): WinAnswerResult {
+    return {
+      ...this._baseResult(true, false),
+      question: this._question,
+      answers: this.answers,
+      guess: {
+        propositionId: Number(this._idProposition),
+        basePropositionId: Number(this._idBaseProposition),
+        submittedBy: this._pseudo,
+        name: this._nameProposition,
+        pictureUrl: this._photo,
+        description: this._descriptionProposition,
+      },
+    };
+  }
+
+  private _mobileQuestionResult(): QuestionAnswerResult {
+    return {
+      ...this._baseResult(false, false),
+      question: this._question,
+      answers: this.answers,
+    };
+  }
+
+  private async _probeMobileGuess(): Promise<"win" | "ko" | "none"> {
+    try {
+      const data = await this._mobileRequest(
+        "list",
+        this._mobileStateParams({
+          step: String(this._step),
+          size: "10",
+          max_pic_width: "768",
+          max_pic_height: "1365",
+          mode_question: "0",
+        }),
+        { mutating: false }
+      );
+      if (classifyMobileCompletion(data) !== "ok") return "none";
+      const rawElements = (data.parameters as any)?.elements;
+      const elements = Array.isArray(rawElements)
+        ? rawElements
+        : rawElements && typeof rawElements === "object"
+          ? [rawElements]
+          : [];
+      for (const entry of elements) {
+        const proposal = parseProposal(
+          entry && typeof entry === "object" && "element" in entry ? entry.element : entry
+        );
+        if (!proposal || this._mobileExcludedIds.has(proposal.id)) continue;
+        return this._applyMobileProposal(proposal);
+      }
+      return "none";
+    } catch {
+      return "none";
+    }
+  }
+
+  private async _startMobile(): Promise<AnswerResult> {
+    this._clearGameState();
+    this._url = `https://${this._language}.akinator.com`;
+    const urls = await this._resolveMobileServers();
+    if (urls.length === 0) {
+      throw new AkinatorError(
+        `The mobile transport is not available for language "${this._language}" theme "${Themes[this._theme]}".`,
+        "INVALID_OPTIONS"
+      );
+    }
+    let lastError: unknown;
+    for (const base of urls) {
+      const uid = randomBytes(8).toString("hex");
+      const params: Record<string, string> = {
+        base: "0",
+        partner: "410",
+        premium: "0",
+        player: "Android-Phone",
+        uid,
+        do_geoloc: "1",
+        prio: "0",
+        constraint: "ETAT<>'AV'",
+        channel: "0",
+        only_minibase: "0",
+        ...(this._childMode ? { question_filter: "cat=1" } : {}),
+      };
+      this._mobileBaseUrl = base;
+      this._mobileChannel = "0";
+      let data: any;
+      try {
+        data = await this._mobileRequest("new_session", params, { mutating: false });
+      } catch (error) {
+        lastError = error;
+        const code = error instanceof AkinatorError ? error.code : undefined;
+        const status = error instanceof AkinatorError ? error.statusCode : undefined;
+        if (code === "NETWORK_ERROR" || (code === "HTTP_ERROR" && (status ?? 0) >= 500)) continue;
+        throw error;
+      }
+      const completion = classifyMobileCompletion(data);
+      if (completion === "timeout") {
+        throw new AkinatorError("The mobile session timed out while starting. Try start() again.", "INVALID_STATE");
+      }
+      if (completion === "retryable-start") {
+        lastError = new AkinatorError(
+          `Akinator rejected the mobile start request: ${String(data.completion ?? "")}`,
+          "INVALID_RESPONSE"
+        );
+        continue;
+      }
+      if (completion !== "ok") {
+        throw new AkinatorError(
+          `Akinator rejected the mobile start request: ${String(data.completion ?? "empty completion")}`,
+          "INVALID_RESPONSE"
+        );
+      }
+      const parameters = data.parameters;
+      const ident = parseIdentification(parameters?.identification);
+      const info = parameters?.step_information;
+      if (!ident || !info || typeof info.question !== "string") {
+        throw new AkinatorError("Akinator mobile start response is incomplete.", "INVALID_RESPONSE");
+      }
+      const step = Number(info.step);
+      const progression = Number(info.progression);
+      if (!Number.isFinite(step) || !Number.isFinite(progression)) {
+        throw new AkinatorError("Akinator mobile start response included an invalid step/progression.", "INVALID_RESPONSE");
+      }
+      this._session = ident.session;
+      this._signature = ident.signature;
+      this._mobileChannel = ident.channel;
+      this._mobileUid = uid;
+      this._identifiant = uid;
+      this._question = unescapeHtml(info.question);
+      this._step = step;
+      this._progression = progression;
+      this._akitude = "defi.png";
+      this._started = true;
+      this._activeTransport = "mobile";
+      return this._mobileQuestionResult();
+    }
+    throw lastError instanceof AkinatorError
+      ? lastError
+      : new AkinatorError("Could not start a mobile Akinator game on any server.", "NETWORK_ERROR", {
+          retryable: true,
+          cause: lastError,
+        });
+  }
+
+  private async _answerMobile(answer: Answers): Promise<AnswerResult> {
+    this._assertMobileUsable();
+    const data = await this._mobileRequest(
+      "answer",
+      this._mobileStateParams({ step: String(this._step), answer: String(answer) }),
+      { mutating: true }
+    );
+    const completion = classifyMobileCompletion(data);
+    if (completion === "timeout") throw this._mobileTimeoutError("answer");
+    if (completion === "soundlike") {
+      this._history++;
+      return this._handleKo();
+    }
+    if (completion !== "ok") {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        `Akinator rejected the mobile answer request: ${String(data.completion ?? "empty completion")}`,
+        "INVALID_RESPONSE"
+      );
+    }
+    try {
+      this._applyMobileQuestion(data.parameters);
+    } catch (error) {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        "The mobile answer may have been applied, but the next question was unusable. Call start() to begin a new game.",
+        "INVALID_STATE",
+        { cause: error }
+      );
+    }
+    this._history++;
+    if (this._progression >= MOBILE_GUESS_THRESHOLD) {
+      const outcome = await this._probeMobileGuess();
+      if (outcome === "win") return this._mobileWinResult();
+      if (outcome === "ko") return this._handleKo();
+    }
+    return this._mobileQuestionResult();
+  }
+
+  private async _backMobile(): Promise<AnswerResult> {
+    this._assertMobileUsable();
+    const data = await this._mobileRequest(
+      "cancel_answer",
+      this._mobileStateParams({ step: String(this._step) }),
+      { mutating: true }
+    );
+    const completion = classifyMobileCompletion(data);
+    if (completion === "timeout") throw this._mobileTimeoutError("cancel_answer");
+    if (completion === "soundlike") return this._handleKo();
+    if (completion !== "ok") {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        `Akinator rejected the mobile cancel_answer request: ${String(data.completion ?? "empty completion")}`,
+        "INVALID_RESPONSE"
+      );
+    }
+    try {
+      this._applyMobileQuestion(data.parameters);
+    } catch (error) {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        "Going back may have succeeded, but the previous question was unusable. Call start() to begin a new game.",
+        "INVALID_STATE",
+        { cause: error }
+      );
+    }
+    this._history--;
+    return this._mobileQuestionResult();
+  }
+
+  private async _continueMobile(): Promise<AnswerResult> {
+    this._assertMobileUsable();
+    const element = this._mobileElementId || this._idProposition;
+    if (!element) {
+      throw new AkinatorError("No proposed character to exclude.", "INVALID_STATE");
+    }
+    const data = await this._mobileRequest(
+      "exclusion",
+      this._mobileStateParams({ step: String(this._step), element }),
+      { mutating: true }
+    );
+    let completion = classifyMobileCompletion(data);
+    if (completion === "timeout") throw this._mobileTimeoutError("exclusion");
+    if (completion !== "ok") {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        "Akinator did not accept the rejected proposal; the game state is unknown. Call start() to begin a new game.",
+        "INVALID_STATE"
+      );
+    }
+    this._mobileExcludedIds.add(element);
+    let continuation: any;
+    try {
+      continuation = await this._mobileRequest(
+        "answer",
+        this._mobileStateParams({ step: "-1", answer: "-1" }),
+        { mutating: false }
+      );
+    } catch (error) {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        "The proposal was rejected, but the next question could not be read. Call start() to begin a new game.",
+        "INVALID_STATE",
+        { cause: error }
+      );
+    }
+    completion = classifyMobileCompletion(continuation);
+    if (completion === "timeout") throw this._mobileTimeoutError("answer");
+    if (completion === "soundlike") return this._handleKo();
+    if (completion !== "ok") {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        "The proposal was rejected, but the continuation response was rejected too. Call start() to begin a new game.",
+        "INVALID_STATE"
+      );
+    }
+    try {
+      this._applyMobileQuestion(continuation.parameters);
+    } catch (error) {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        "The proposal was rejected, but the next question was unusable. Call start() to begin a new game.",
+        "INVALID_STATE",
+        { cause: error }
+      );
+    }
+    return this._mobileQuestionResult();
+  }
+
+  private async _submitWinMobile(): Promise<void> {
+    this._assertMobileUsable();
+    const element = this._mobileElementId || this._idProposition;
+    if (!element) {
+      throw new AkinatorError("No proposed character to confirm.", "INVALID_STATE");
+    }
+    const data = await this._mobileRequest(
+      "choice",
+      this._mobileStateParams({ step: String(this._step), element, jackpot: "0" }),
+      { mutating: true }
+    );
+    const completion = classifyMobileCompletion(data);
+    if (completion === "timeout") throw this._mobileTimeoutError("choice");
+    if (completion !== "ok") {
+      this._mobileUnusable = true;
+      throw new AkinatorError(
+        `Akinator rejected the mobile choice request: ${String(data.completion ?? "empty completion")}`,
+        "INVALID_RESPONSE"
+      );
+    }
   }
 
   async start(): Promise<AnswerResult> {
@@ -840,6 +1376,35 @@ export class AkinatorClient {
   }
 
   private async _start(): Promise<AnswerResult> {
+    const available = AVAILABLE_THEMES[this._language];
+    if (!available || !available.includes(this._theme)) {
+      throw new AkinatorError(
+        `Theme "${Themes[this._theme]}" is not available for language "${this._language}".`,
+        "INVALID_OPTIONS"
+      );
+    }
+    if (this._transport === "mobile") {
+      return this._startMobile();
+    }
+    if (this._transport === "auto") {
+      try {
+        return await this._startWeb();
+      } catch (error) {
+        if (!(error instanceof AkinatorError) || error.code !== "ANTI_BOT_CHALLENGE") throw error;
+        try {
+          return await this._startMobile();
+        } catch (mobileError) {
+          // Keep the challenge error so the cfSolverUrl fallback
+          // around _start() can still solve and retry on the web.
+          (error as { cause?: unknown }).cause = mobileError;
+          throw error;
+        }
+      }
+    }
+    return this._startWeb();
+  }
+
+  private async _startWeb(): Promise<AnswerResult> {
     const available = AVAILABLE_THEMES[this._language];
     if (!available || !available.includes(this._theme)) {
       throw new AkinatorError(
@@ -874,6 +1439,7 @@ export class AkinatorClient {
     this._progression = Number.isFinite(initialProgressionValue) ? initialProgressionValue : 0;
     this._akitude = akitudeSrc?.split(/[?#]/)[0].split("/").pop() || "defi.png";
     this._started = true;
+    this._activeTransport = "web";
 
     return {
       won: false, ko: false, akitude: this._akitude,
@@ -893,6 +1459,7 @@ export class AkinatorClient {
     if (!Number.isInteger(answer) || answer < Answers.Yes || answer > Answers.ProbablyNot) {
       throw new AkinatorError("Invalid answer. Use an Answers enum value from 0 to 4.", "INVALID_STATE");
     }
+    if (this._activeTransport === "mobile") return this._answerMobile(answer);
 
     const res = await this._post(this._url + "/answer", {
       step: this._step, progression: this._progression, sid: this._theme,
@@ -914,6 +1481,7 @@ export class AkinatorClient {
   private async _back(): Promise<AnswerResult> {
     if (!this._started) throw new AkinatorError("Game not started.", "INVALID_STATE");
     if (this._history === 0) throw new AkinatorError("Cannot go back further. Already on the first question.", "INVALID_STATE");
+    if (this._activeTransport === "mobile") return this._backMobile();
 
     const res = await this._post(this._url + "/cancel_answer", {
       step: this._step, progression: this._progression, sid: this._theme,
@@ -935,6 +1503,7 @@ export class AkinatorClient {
     if (!this._started) throw new AkinatorError("Game not started.", "INVALID_STATE");
     if (this._ko) throw new AkinatorError("Akinator already gave up. Call start() to begin a new game.", "INVALID_STATE");
     if (!this._won) throw new AkinatorError("No guess to continue from. Game is still in progress.", "INVALID_STATE");
+    if (this._activeTransport === "mobile") return this._continueMobile();
 
     const res = await this._post(this._url + "/exclude", {
       step: this._step, sid: this._theme, cm: this._childMode,
@@ -957,6 +1526,7 @@ export class AkinatorClient {
   private async _submitWin(): Promise<void> {
     if (!this._started) throw new AkinatorError("Game not started.", "INVALID_STATE");
     if (!this._won) throw new AkinatorError("No guess to confirm.", "INVALID_STATE");
+    if (this._activeTransport === "mobile") return this._submitWinMobile();
 
     const res = await this._post(this._url + "/choice", {
       sid: this._theme,

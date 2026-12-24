@@ -12,6 +12,7 @@
 - `AkinatorError.retryAfter` (seconds, parsed from the `Retry-After` response header when present) so callers can back off without digging into transport-specific error shapes.
 - `beforeRequest` option: an async hook awaited before every transport request (`GET /` included), for rate limiting/backoff shared across clients without patching private transport internals.
 - `cfSolverUrl` option: on an anti-bot challenge, automatically asks a cf-clearance solver service to solve it, applies the returned User-Agent + cookies, and retries the operation once.
+- `transport` option (`"web" | "mobile" | "auto"`, default `"auto"`): play the game over Akinator's mobile JSON API (the app's WS servers) instead of the website. With `"auto"`, a web `start()` answered with an anti-bot challenge (e.g. `en`/`ru` from many networks) automatically falls back to mobile before any solver is consulted, so those languages work over plain HTTP with no browser/solvers to run. The active backend is exposed as `client.activeTransport` and persisted in saved sessions.
 
 ## [1.4.0] - 2026-12-10
 
