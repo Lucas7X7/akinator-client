@@ -7,6 +7,9 @@ import {
   getCachedInstances,
   storeInstances,
   classifyMobileCompletion,
+  MOOD_IMAGES,
+  moodForScore,
+  parseAnswerScores,
   parseInstancesXml,
   parseIdentification,
   parseProposal,
@@ -149,6 +152,9 @@ export interface SessionData {
   mobileUid?: string;
   mobileElementId?: string;
   mobileExcludedIds?: string[];
+  mobileMoodStates?: string[];
+  mobileAkitudeHistory?: string[];
+  mobileAnswerScores?: number[];
 }
 
 export interface AkinatorOptions {
@@ -323,6 +329,10 @@ export class AkinatorClient {
   private _mobileElementId = "";
   private _mobileExcludedIds = new Set<string>();
   private _mobileUnusable = false;
+  private _mobileRestored = false;
+  private _moodStates: string[] = [];
+  private _akitudeHistory: string[] = [];
+  private _answerScores?: number[];
   private _scraperApiKey?: string;
   private _scraperApiSession: number;
 
@@ -436,6 +446,9 @@ export class AkinatorClient {
             mobileUid: this._mobileUid,
             mobileElementId: this._mobileElementId,
             mobileExcludedIds: [...this._mobileExcludedIds],
+            ...(this._moodStates.length ? { mobileMoodStates: [...this._moodStates] } : {}),
+            ...(this._akitudeHistory.length ? { mobileAkitudeHistory: [...this._akitudeHistory] } : {}),
+            ...(this._answerScores ? { mobileAnswerScores: [...this._answerScores] } : {}),
           }
         : {}),
     };
@@ -537,6 +550,19 @@ export class AkinatorClient {
           ? raw.mobileExcludedIds.filter((v: unknown) => typeof v === "string" && v)
           : []
       );
+      client._moodStates = Array.isArray(raw.mobileMoodStates)
+        ? raw.mobileMoodStates.filter((v: unknown) => typeof v === "string" && v)
+        : [];
+      client._akitudeHistory = Array.isArray(raw.mobileAkitudeHistory)
+        ? raw.mobileAkitudeHistory.filter((v: unknown) => typeof v === "string" && v)
+        : [];
+      client._answerScores =
+        Array.isArray(raw.mobileAnswerScores) &&
+        raw.mobileAnswerScores.length === 5 &&
+        raw.mobileAnswerScores.every((v: unknown) => Number.isFinite(Number(v)))
+          ? raw.mobileAnswerScores.map((v: unknown) => Number(v))
+          : undefined;
+      client._mobileRestored = true;
     } else if (raw.activeTransport === "web") {
       client._activeTransport = "web";
     }
@@ -934,6 +960,10 @@ export class AkinatorClient {
     this._mobileElementId = "";
     this._mobileExcludedIds = new Set<string>();
     this._mobileUnusable = false;
+    this._mobileRestored = false;
+    this._moodStates = [];
+    this._akitudeHistory = [];
+    this._answerScores = undefined;
   }
 
   // ---- mobile transport -------------------------------------------------
@@ -1029,7 +1059,43 @@ export class AkinatorClient {
     return map.get(key) ?? [];
   }
 
-  private _applyMobileQuestion(parameters: any): void {
+  private _advanceMobileAkitude(answerIndex: number): void {
+    if (!this._answerScores || this._answerScores[answerIndex] === undefined) return;
+    if (this._moodStates.length === 0) this._moodStates = ["serein+"];
+    if (this._akitudeHistory.length === 0) this._akitudeHistory = ["defi"];
+    const score = this._answerScores[answerIndex];
+    const previous = this._moodStates[this._moodStates.length - 1];
+    const target = moodForScore(score, this._step);
+    let image = MOOD_IMAGES[`${previous}:${target}`] ?? "serein_2";
+    if (score - this._progression >= 10 && previous === "inquiet-" && target === "inquiet-") {
+      image = "inquiet";
+    }
+    if (image === this._akitudeHistory[this._akitudeHistory.length - 1]) {
+      if (image === "serein_1") image = "serein_2";
+      else if (image === "serein_2") image = "serein_1";
+    }
+    this._moodStates.push(target);
+    this._akitudeHistory.push(image);
+    this._akitude = `${image}.png`;
+  }
+
+  private _restoreMobileAkitude(): void {
+    if (this._moodStates.length > 1) this._moodStates.pop();
+    if (this._akitudeHistory.length > 1) this._akitudeHistory.pop();
+    if (this._akitudeHistory.length > 0) {
+      this._akitude = `${this._akitudeHistory[this._akitudeHistory.length - 1]}.png`;
+    }
+  }
+
+  private _showProposalAkitude(): void {
+    const mood = this._moodStates[this._moodStates.length - 1] ?? "";
+    this._akitude = mood.startsWith("inquiet") ? "espoir_anxieux.png" : "confiant.png";
+  }
+
+  private _applyMobileQuestion(
+    parameters: any,
+    transition?: { answerIndex?: number; goingBack?: boolean }
+  ): void {
     if (!parameters || typeof parameters !== "object" || typeof parameters.question !== "string") {
       throw new AkinatorError("Akinator mobile response is missing a question.", "INVALID_RESPONSE");
     }
@@ -1037,6 +1103,13 @@ export class AkinatorClient {
     const progression = Number(parameters.progression);
     if (!Number.isFinite(step) || !Number.isFinite(progression)) {
       throw new AkinatorError("Akinator mobile response included an invalid step/progression.", "INVALID_RESPONSE");
+    }
+    // Mood transitions use the *previous* response's scores and the
+    // step/progression before this response replaces them.
+    if (transition?.goingBack) {
+      this._restoreMobileAkitude();
+    } else if (transition?.answerIndex !== undefined) {
+      this._advanceMobileAkitude(transition.answerIndex);
     }
     const ident = parseIdentification(parameters.identification);
     if (ident) {
@@ -1051,10 +1124,17 @@ export class AkinatorClient {
     this._won = false;
     this._ko = false;
     this._mobileElementId = "";
+    const scores = parseAnswerScores(parameters.trouvitudes_reponses);
+    if (scores) {
+      this._answerScores = scores;
+    } else if (transition?.answerIndex !== undefined || transition?.goingBack) {
+      this._answerScores = undefined;
+    }
   }
 
   private _applyMobileProposal(proposal: MobileProposal): "win" | "ko" {
     if (proposal.blocked) {
+      this._showProposalAkitude();
       this._clearWinResult();
       this._won = false;
       this._ko = true;
@@ -1071,6 +1151,7 @@ export class AkinatorClient {
     this._flagPhoto = proposal.flagPhoto;
     this._mobileElementId = proposal.id;
     this._stepLastProposition = String(this._step);
+    this._showProposalAkitude();
     this._won = true;
     this._ko = false;
     return "win";
@@ -1120,16 +1201,46 @@ export class AkinatorClient {
         : rawElements && typeof rawElements === "object"
           ? [rawElements]
           : [];
+      let firstBlocked: MobileProposal | undefined;
       for (const entry of elements) {
         const proposal = parseProposal(
           entry && typeof entry === "object" && "element" in entry ? entry.element : entry
         );
         if (!proposal || this._mobileExcludedIds.has(proposal.id)) continue;
+        // A blocked (child-mode-hidden) candidate must not shadow a
+        // valid one later in the list; only if every candidate is
+        // blocked does the game end as KO.
+        if (proposal.blocked) {
+          firstBlocked ??= proposal;
+          continue;
+        }
         return this._applyMobileProposal(proposal);
       }
+      if (firstBlocked) return this._applyMobileProposal(firstBlocked);
       return "none";
     } catch {
       return "none";
+    }
+  }
+
+  // A restored session is pinned to the WS server that created it
+  // (sessions do not migrate between servers). If that server is no
+  // longer listed in the directory, fail cleanly *before* sending a
+  // mutating request instead of discovering it via a dead host.
+  private async _refreshMobileServerIfStale(): Promise<void> {
+    if (!this._mobileRestored) return;
+    this._mobileRestored = false;
+    try {
+      const urls = await this._resolveMobileServers();
+      if (urls.length > 0 && !urls.includes(this._mobileBaseUrl)) {
+        throw new AkinatorError(
+          "The mobile server that hosted this saved game is no longer available. Call start() to begin a new game.",
+          "INVALID_STATE"
+        );
+      }
+    } catch (error) {
+      if (error instanceof AkinatorError && error.code === "INVALID_STATE") throw error;
+      // Directory unreachable: proceed with the stored server.
     }
   }
 
@@ -1208,6 +1319,9 @@ export class AkinatorClient {
       this._step = step;
       this._progression = progression;
       this._akitude = "defi.png";
+      this._moodStates = ["serein+"];
+      this._akitudeHistory = ["defi"];
+      this._answerScores = parseAnswerScores(info.trouvitudes_reponses);
       this._started = true;
       this._activeTransport = "mobile";
       return this._mobileQuestionResult();
@@ -1222,6 +1336,7 @@ export class AkinatorClient {
 
   private async _answerMobile(answer: Answers): Promise<AnswerResult> {
     this._assertMobileUsable();
+    await this._refreshMobileServerIfStale();
     const data = await this._mobileRequest(
       "answer",
       this._mobileStateParams({ step: String(this._step), answer: String(answer) }),
@@ -1241,7 +1356,7 @@ export class AkinatorClient {
       );
     }
     try {
-      this._applyMobileQuestion(data.parameters);
+      this._applyMobileQuestion(data.parameters, { answerIndex: answer });
     } catch (error) {
       this._mobileUnusable = true;
       throw new AkinatorError(
@@ -1261,6 +1376,7 @@ export class AkinatorClient {
 
   private async _backMobile(): Promise<AnswerResult> {
     this._assertMobileUsable();
+    await this._refreshMobileServerIfStale();
     const data = await this._mobileRequest(
       "cancel_answer",
       this._mobileStateParams({ step: String(this._step) }),
@@ -1277,7 +1393,7 @@ export class AkinatorClient {
       );
     }
     try {
-      this._applyMobileQuestion(data.parameters);
+      this._applyMobileQuestion(data.parameters, { goingBack: true });
     } catch (error) {
       this._mobileUnusable = true;
       throw new AkinatorError(
@@ -1292,6 +1408,7 @@ export class AkinatorClient {
 
   private async _continueMobile(): Promise<AnswerResult> {
     this._assertMobileUsable();
+    await this._refreshMobileServerIfStale();
     const element = this._mobileElementId || this._idProposition;
     if (!element) {
       throw new AkinatorError("No proposed character to exclude.", "INVALID_STATE");
@@ -1346,11 +1463,20 @@ export class AkinatorClient {
         { cause: error }
       );
     }
+    // Mirror the web flow, where /exclude can answer with a fresh
+    // proposition directly: if the server is already confident,
+    // probe for the next guess instead of asking a filler question.
+    if (this._progression >= MOBILE_GUESS_THRESHOLD) {
+      const outcome = await this._probeMobileGuess();
+      if (outcome === "win") return this._mobileWinResult();
+      if (outcome === "ko") return this._handleKo();
+    }
     return this._mobileQuestionResult();
   }
 
   private async _submitWinMobile(): Promise<void> {
     this._assertMobileUsable();
+    await this._refreshMobileServerIfStale();
     const element = this._mobileElementId || this._idProposition;
     if (!element) {
       throw new AkinatorError("No proposed character to confirm.", "INVALID_STATE");

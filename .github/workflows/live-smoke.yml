@@ -3,12 +3,13 @@ name: Live smoke test
 # Plays a real game against akinator.com from the GitHub-hosted
 # runner (datacenter egress) to verify that the direct transport —
 # including continue() — works from there. The daily run defaults to
-# Portuguese (en/ru are currently challenged for plain HTTP clients,
-# see issue #10, so English runs as an informational probe that
-# never fails the job); manual runs can pick the primary language.
+# Portuguese on the web transport (en/ru web subdomains are
+# currently challenged for plain HTTP clients, see issue #10), and
+# gates English through the mobile transport (no solver involved).
+# The solver-backed English probe remains informational only.
 # A local cf-clearance solver (akinator-cf-solver + CloakBrowser)
 # is started next to the smoke test so the English probe (and a
-# manually selected English primary) goes through the solver.
+# manually selected English primary) can go through the solver.
 
 on:
   workflow_dispatch:

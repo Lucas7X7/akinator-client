@@ -6,7 +6,7 @@ vi.mock("got-scraping", () => ({
 }));
 
 import { AkinatorClient, Answers, Languages, Themes } from "./index.js";
-import { parseInstancesXml, unescapeHtml, clearInstancesCache } from "./mobile.js";
+import { parseInstancesXml, parseAnswerScores, unescapeHtml, clearInstancesCache } from "./mobile.js";
 
 const response = (body: unknown, statusCode = 200, headers: Record<string, unknown> = {}) => ({
   statusCode,
@@ -232,5 +232,114 @@ describe("mobile transport", () => {
     const result = await restored.answer(Answers.No);
     expect(result.question).toBe("Third?");
     expect(callUrl(mockGotScraping.mock.calls.length - 1)).toContain("srv-test.example");
+  });
+
+  it("derives akitude from answer scores and restores it on back()", async () => {
+    expect(parseAnswerScores('[{"reponse":"90"},{"reponse":10},{"reponse":"10"},{"reponse":"10"},{"reponse":"10"}]'))
+      .toEqual([90, 10, 10, 10, 10]);
+    const scoredSession = {
+      ...NEW_SESSION,
+      parameters: {
+        ...NEW_SESSION.parameters,
+        step_information: {
+          ...NEW_SESSION.parameters.step_information,
+          trouvitudes_reponses: JSON.stringify([
+            { reponse: "90" }, { reponse: "10" }, { reponse: "10" }, { reponse: "10" }, { reponse: "10" },
+          ]),
+        },
+      },
+    };
+    mockGotScraping.mockResolvedValueOnce(response(INSTANCES_XML));
+    mockGotScraping.mockResolvedValueOnce(response(scoredSession));
+    const client = new AkinatorClient({ language: Languages.English, transport: "mobile" });
+    const started = await client.start();
+    expect(started.akitude).toBe("defi.png");
+
+    mockGotScraping.mockResolvedValueOnce(response(answerBody("43.5")));
+    const answered = await client.answer(Answers.Yes);
+    // score 90 at step 0: serein+ -> confiant maps to inspiration_forte
+    expect(answered.akitude).toBe("inspiration_forte.png");
+
+    mockGotScraping.mockResolvedValueOnce(response(answerBody("0", "Is your character real?")));
+    const backed = await client.back();
+    expect(backed.akitude).toBe("defi.png");
+  });
+
+  it("shows the proposal akitude when a guess is probed", async () => {
+    const { client } = await startMobileClient();
+    mockGotScraping.mockResolvedValueOnce(response(answerBody("90")));
+    mockGotScraping.mockResolvedValueOnce(response({
+      completion: "OK",
+      parameters: { elements: [{ element: { id: "7", name: "X", description: "Y", valide_contrainte: "1" } }] },
+    }));
+    const won = await client.answer(Answers.Yes);
+    expect(won.won).toBe(true);
+    expect(won.akitude).toBe("confiant.png");
+  });
+
+  it("skips a blocked candidate when a valid one follows in the list", async () => {
+    const { client } = await startMobileClient();
+    mockGotScraping.mockResolvedValueOnce(response(answerBody("90")));
+    mockGotScraping.mockResolvedValueOnce(response({
+      completion: "OK",
+      parameters: {
+        elements: [
+          { element: { id: "1", name: "Hidden", description: "blocked", valide_contrainte: "0" } },
+          { element: { id: "2", name: "Visible", description: "ok", valide_contrainte: "1" } },
+        ],
+      },
+    }));
+    const won = await client.answer(Answers.Yes);
+    expect(won.won).toBe(true);
+    if (won.won) expect(won.guess.propositionId).toBe(2);
+  });
+
+  it("ends as KO when every probed candidate is blocked", async () => {
+    const { client } = await startMobileClient();
+    mockGotScraping.mockResolvedValueOnce(response(answerBody("90")));
+    mockGotScraping.mockResolvedValueOnce(response({
+      completion: "OK",
+      parameters: { elements: [{ element: { id: "1", name: "Hidden", description: "blocked", valide_contrainte: "0" } }] },
+    }));
+    const result = await client.answer(Answers.Yes);
+    expect(result.ko).toBe(true);
+    expect(result.won).toBe(false);
+  });
+
+  it("continue() probes for a fresh guess right after the exclusion", async () => {
+    const { client } = await startMobileClient();
+    mockGotScraping.mockResolvedValueOnce(response(answerBody("90")));
+    mockGotScraping.mockResolvedValueOnce(response({
+      completion: "OK",
+      parameters: { elements: [{ element: { id: "7", name: "First", description: "Y", valide_contrainte: "1" } }] },
+    }));
+    await client.answer(Answers.Yes);
+    expect(client.won).toBe(true);
+
+    mockGotScraping.mockResolvedValueOnce(response({ completion: "OK", parameters: {} }));
+    mockGotScraping.mockResolvedValueOnce(response({
+      completion: "OK",
+      parameters: { question: "Next?", step: "4", progression: "85", answers: [{ answer: "Yes" }] },
+    }));
+    mockGotScraping.mockResolvedValueOnce(response({
+      completion: "OK",
+      parameters: { elements: [{ element: { id: "8", name: "Second", description: "Z", valide_contrainte: "1" } }] },
+    }));
+    const next = await client.continue();
+    expect(next.won).toBe(true);
+    if (next.won) expect(next.guess.propositionId).toBe(8);
+  });
+
+  it("restored mobile session on a delisted server fails cleanly before answering", async () => {
+    const { client } = await startMobileClient();
+    const saved = { ...client.toJSON(), mobileBaseUrl: "https://srv-gone.example/ws" };
+    const restored = AkinatorClient.fromJSON(saved);
+    clearInstancesCache();
+    mockGotScraping.mockResolvedValueOnce(response(INSTANCES_XML));
+    const callsBefore = mockGotScraping.mock.calls.length;
+    await expect(restored.answer(Answers.Yes)).rejects.toThrow(/no longer available/);
+    // Only the directory lookup happened; no mutating request was sent.
+    expect(mockGotScraping.mock.calls.length).toBe(callsBefore + 1);
+    expect(callUrl(callsBefore)).toContain("instances_v2.php");
   });
 });

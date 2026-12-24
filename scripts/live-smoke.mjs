@@ -4,21 +4,27 @@
 // IP in CI). Exits non-zero if the game cannot be completed or
 // /exclude is challenged from this network.
 //
-// Primary language defaults to Portuguese: as of Dec 2026 the en/ru
-// subdomains are challenged for plain HTTP clients (#10), so English
-// runs only as an informational probe that never fails the job
-// (unless explicitly selected via LIVE_SMOKE_LANGUAGE=en).
+// Primary language defaults to Portuguese on the web transport:
+// as of Dec 2026 the en/ru *web* subdomains are challenged for
+// plain HTTP clients (#10). English is therefore gated through the
+// mobile transport instead (no solver involved): the default
+// "auto" transport falls back to mobile when the web start is
+// challenged, and transport:"mobile" plays the whole game over
+// Akinator's mobile JSON API. The solver-backed English probe
+// stays informational only (datacenter egress + headless browser
+// solving is flaky there).
 import { AkinatorClient, Languages, Themes, Answers } from "../dist/esm/index.js";
 
 const PRIMARY = process.env.LIVE_SMOKE_LANGUAGE || Languages.Portuguese;
 const CF_SOLVER_URL = process.env.LIVE_SMOKE_CF_SOLVER_URL || process.env.CF_SOLVER_URL || "";
 
-async function attempt(n, language = PRIMARY) {
+async function attempt(n, language = PRIMARY, { transport, useSolver = true } = {}) {
   const aki = new AkinatorClient({
     language,
     theme: Themes.Character,
     timeout: 30000,
-    ...(CF_SOLVER_URL ? { cfSolverUrl: CF_SOLVER_URL } : {}),
+    ...(transport ? { transport } : {}),
+    ...(useSolver && CF_SOLVER_URL ? { cfSolverUrl: CF_SOLVER_URL } : {}),
   });
   try {
     await aki.start();
@@ -37,7 +43,7 @@ async function attempt(n, language = PRIMARY) {
       console.log(`attempt ${n} [${language}]: no proposal after ${guard} answers (ko=${aki.ko})`);
       return false;
     }
-    console.log(`attempt ${n} [${language}]: proposal "${aki.winResult?.name}" after ${guard} answers`);
+    console.log(`attempt ${n} [${language}]: proposal "${aki.winResult?.name}" after ${guard} answers (transport=${aki.activeTransport})`);
   } catch (err) {
     console.log(`attempt ${n} [${language}]: game FAILED code=${err.code ?? "?"} — ${err.message}`);
     return false;
@@ -66,10 +72,18 @@ for (let n = 1; n <= 2; n++) {
   }
 }
 
+let enMobileOk = true;
 if (PRIMARY !== Languages.English) {
+  // Gating: English over the mobile transport with no solver
+  // involved. This is the path that keeps en/ru working over plain
+  // HTTP while the web subdomains are challenged (#10).
+  enMobileOk = await attempt("en-mobile", Languages.English, { transport: "mobile", useSolver: false });
+  console.log(`en mobile gate: ${enMobileOk ? "PASS" : "FAIL"}`);
+
   const enOk = await attempt("en-probe", Languages.English);
-  console.log(`en probe (informational, see #10): ${enOk ? "PASS" : "blocked/failed (known issue, not gating)"}`);
+  console.log(`en solver probe (informational, see #10): ${enOk ? "PASS" : "blocked/failed (known issue, not gating)"}`);
 }
 
-console.log(primaryOk ? "LIVE SMOKE PASS" : "LIVE SMOKE FAIL");
-process.exit(primaryOk ? 0 : 1);
+const passed = primaryOk && enMobileOk;
+console.log(passed ? "LIVE SMOKE PASS" : "LIVE SMOKE FAIL");
+process.exit(passed ? 0 : 1);

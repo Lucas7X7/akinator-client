@@ -139,6 +139,60 @@ export function unescapeHtml(text: string): string {
   });
 }
 
+// Mood-image selection (the site's non-animated PNG fallback):
+// the per-answer scores in each response pick the next mood, and
+// the transition from the previous mood picks the image. Mirrors
+// the transitions used by the reference Python client (akipy, MIT).
+export const MOOD_IMAGES: Record<string, string> = {
+  "confiant:confiant": "mobile",
+  "confiant:serein+": "surprise",
+  "confiant:serein-": "surprise",
+  "confiant:inquiet+": "surprise",
+  "confiant:inquiet-": "surprise",
+  "serein+:serein+": "serein_1",
+  "serein+:serein-": "concentration",
+  "serein-:serein-": "serein_2",
+  "serein-:serein+": "inspiration_legere",
+  "serein+:inquiet+": "surprise",
+  "serein+:inquiet-": "surprise",
+  "serein-:inquiet+": "concentration",
+  "serein-:inquiet-": "surprise",
+  "inquiet+:serein+": "inspiration_forte",
+  "inquiet+:serein-": "concentration",
+  "inquiet-:serein+": "inspiration_forte",
+  "inquiet-:serein-": "inspiration_forte",
+  "inquiet+:inquiet+": "inquiet",
+  "inquiet+:inquiet-": "leger_decouragement",
+  "inquiet-:inquiet+": "concentration_intense",
+  "inquiet-:inquiet-": "decouragement",
+  "serein+:confiant": "inspiration_forte",
+  "serein-:confiant": "inspiration_forte",
+  "inquiet+:confiant": "inspiration_forte",
+  "inquiet-:confiant": "inspiration_forte",
+};
+
+export function moodForScore(score: number, step: number): string {
+  if (score >= (step <= 30 ? 50 + step * 1.4 : 92)) return "confiant";
+  if (score >= (step <= 30 ? 15 + step * 2.3 : 85)) return "serein+";
+  if (score >= (step <= 30 ? -15 + step * 3 : 75)) return "serein-";
+  if (score >= (step <= 30 ? -25 + step * 2.5 : 50)) return "inquiet+";
+  return "inquiet-";
+}
+
+export function parseAnswerScores(value: unknown): number[] | undefined {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    if (!Array.isArray(parsed) || parsed.length !== 5) return undefined;
+    const scores = parsed.map((entry) => {
+      const raw = entry && typeof entry === "object" ? (entry as any).reponse : entry;
+      return Number(raw);
+    });
+    return scores.every((n) => Number.isFinite(n)) ? scores : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export interface MobileIdentification {
   channel: string;
   session: string;
