@@ -7,7 +7,7 @@
 
 A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) game.
 
-> **Coming next: v1.5.0 (Christmas release, landing Dec 25)** — thank you — we're now at **+2.7k downloads/month** on npm! New in this release: challenged `en`/`ru` web starts now fall back to the mobile API **automatically** (default `transport: "auto"` — no solver needed), and challenges surface as retryable `ANTI_BOT_CHALLENGE` with `retryAfter` instead of a bare 403. Also, **`continue()` works over the default direct transport** (since v1.3.2; a `signature` token is not required and the CommonJS build works for `require()` users). Release notes: [CHANGELOG](https://github.com/Lucas7X7/akinator-client/blob/main/CHANGELOG.md).
+> **Coming next: v1.5.0 (Christmas release, landing Dec 26)** — thank you — we're now at **+2.7k downloads/month** on npm! New in this release: challenged `en`/`ru` web starts now fall back to the mobile API **automatically** (default `transport: "auto"` — no solver needed), and challenges surface as retryable `ANTI_BOT_CHALLENGE` with `retryAfter` instead of a bare 403. Also, **`continue()` works over the default direct transport** (since v1.3.2; a `signature` token is not required and the CommonJS build works for `require()` users). Release notes: [CHANGELOG](https://github.com/Lucas7X7/akinator-client/blob/main/CHANGELOG.md).
 
 ## Contents
 
