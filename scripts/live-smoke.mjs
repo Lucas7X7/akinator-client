@@ -52,8 +52,11 @@ async function attempt(n, language = PRIMARY, { transport, useSolver = true } = 
 
   try {
     const next = await aki.continue();
-    console.log(`attempt ${n} [${language}]: continue() OK -> step=${next.step} q="${next.question}"`);
-    return next.won === false && !!next.question;
+    console.log(`attempt ${n} [${language}]: continue() OK -> step=${next.step} won=${next.won} q="${next.question}"${next.won ? ` guess="${next.guess.name}"` : ""}`);
+    // Success is a fresh question OR a fresh proposal: on mobile,
+    // continue() probes for the next guess right after the exclusion
+    // and can legitimately answer with a new guess (won=true).
+    return next.won === true || (!!next.question && !next.ko);
   } catch (err) {
     console.log(
       `attempt ${n} [${language}]: continue() FAILED code=${err.code ?? "?"}` +
