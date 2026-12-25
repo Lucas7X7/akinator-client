@@ -7,7 +7,7 @@
 
 A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) game.
 
-> **Latest release: v1.4.0** — thank you — we're now at **1.6k downloads/month** on npm! Also, **`continue()` works over the default direct transport** (since v1.3.2; a `signature` token is not required and the CommonJS build works for `require()` users). Heads up: as of Dec 2026 the `en`/`ru` subdomains are currently challenged for plain HTTP clients at `start()`, while the other subdomains pass direct — see [Error handling and challenges](#error-handling-and-challenges). Release notes: [CHANGELOG](https://github.com/Lucas7X7/akinator-client/blob/main/CHANGELOG.md).
+> **Latest release: v1.5.0 (Christmas release)** — thank you — we're now at **2.7k downloads/month** on npm! New in this release: challenged `en`/`ru` web starts now fall back to the mobile API **automatically** (default `transport: "auto"` — no solver needed), and challenges surface as retryable `ANTI_BOT_CHALLENGE` with `retryAfter` instead of a bare 403. Also, **`continue()` works over the default direct transport** (since v1.3.2; a `signature` token is not required and the CommonJS build works for `require()` users). Release notes: [CHANGELOG](https://github.com/Lucas7X7/akinator-client/blob/main/CHANGELOG.md).
 
 ## Contents
 
@@ -33,8 +33,9 @@ A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) g
 - 🌍 16 supported languages
 - 🎭 3 game themes
 - 🔄 Complete game lifecycle (start, answer, back, continue, win)
-- ☁️ Handles Akinator's current web protection flow
-- 🔁 Automatic retries on the initial page load (state-changing requests are sent once, never retried)
+- ☁️ Handles Akinator's current web protection flow (challenge classification + fallbacks)
+- 📱 Two backends — website protocol and Akinator's mobile JSON API — with automatic fallback: the default `transport: "auto"` drops to mobile when a web `start()` is challenged, so `en`/`ru` work over plain HTTP with no solver to run
+- 🔁 Automatic retries on safe GETs only (state-changing requests — web POSTs and mobile mutating GETs — are sent exactly once, never retried)
 - 🌐 HTTP proxy support
 - 👶 Child mode support
 - 💾 Session persistence (save/load games)
@@ -102,7 +103,9 @@ async function main() {
 main();
 ```
 
-> **Heads-up for `en`/`ru`:** as of Dec 2026 those subdomains are challenged for plain HTTP clients at `start()` from many networks (the other subdomains pass direct). If `start()` throws `ANTI_BOT_CHALLENGE`, see [Error handling and challenges](#error-handling-and-challenges) for the fallbacks (another language, the mobile API transport, proxy/ScraperAPI, or a `cf_clearance` solver + the `cookies` option).
+No transport option needed for most bots: the default `transport: "auto"` plays over the website and, if that `start()` is answered with an anti-bot challenge, automatically falls back to Akinator's mobile JSON API for the whole game. After `start()`, `client.activeTransport` tells you which backend was chosen (`"web"` or `"mobile"`). Force one with `transport: "mobile"` or `transport: "web"` if you prefer.
+
+> **Heads-up for `en`/`ru`:** as of Dec 2026 those subdomains are challenged for plain HTTP clients over the *web* transport at `start()` from many networks (the other subdomains pass direct). With the default `"auto"` this is handled for you via the mobile fallback; you should only see `ANTI_BOT_CHALLENGE` from `start()` if the web transport is forced (`transport: "web"`) or the mobile fallback is also unavailable — see [Error handling and challenges](#error-handling-and-challenges) for the other fallbacks (another language, proxy/ScraperAPI, or a `cf_clearance` solver + the `cookies` option).
 
 ## Full Example
 
@@ -192,6 +195,15 @@ A `WinResult` is returned by the `/answer` that guessed right. Its payload also 
 
 The anti-bot check bites at `/exclude` (see [continue() and the /exclude endpoint](#continue-and-the-exclude-endpoint)) and, on some language subdomains (`en`/`ru`), already at `start()` — those subdomains are challenged even on `GET /`/`POST /game` from many networks, while the others pass direct. `answer()` and `back()` are normally not affected mid-game.
 
+The mobile transport speaks to the game servers the Akinator app uses instead of the website:
+
+1. `GET https://global3.akinator.com/ws/instances_v2.php?...` — an XML directory mapping each (language, subject) pair to its WS base URLs. The client caches it for an hour and picks a candidate server.
+2. `GET /new_session` with app-style params (`partner=410`, `player=Android-Phone`, a random `uid`) — returns JSON with an `identification` block (`channel`, `session`, `signature`) and the first question. That triple is the mobile equivalent of the web session state.
+3. `GET /answer` / `GET /cancel_answer` with those state params — JSON question responses, like the web equivalents. When `progression` crosses 80, the client also probes `GET /list` to fetch the current guess candidates (the mobile protocol has no proposition field on answer responses).
+4. `GET /choice` confirms a guess (`submitWin()`); `GET /exclusion` followed by `GET /answer` with `step=-1&answer=-1` rejects one and continues (`continue()`).
+
+Mobile sessions are pinned to the server that created them — they do not migrate between WS servers — and the backend is chosen at `start()` and locked for the game; saved sessions restore onto the same backend. The mood image (`akitude`) is derived from the per-answer scores each mobile response carries.
+
 ## API Reference
 
 ```ts
@@ -225,7 +237,7 @@ new AkinatorClient({ language: "en" })
 | `theme` | `Themes` | `Themes.Character` | Game theme |
 | `childMode` | `boolean` | `false` | Enable child mode (no explicit content) |
 | `proxy` | `string` | - | HTTP proxy URL (e.g. `http://proxy:8080`) |
-| `retries` | `number` | `3` | Number of retries for safe GET requests only; state-changing POST requests are never retried automatically |
+| `retries` | `number` | `3` | Number of retries for safe (read-only) GET requests only — the initial web page load and mobile reads. State-changing requests are never retried: web POSTs (`/game`, `/answer`, `/cancel_answer`, `/exclude`, `/choice`) and mobile mutating GETs (`answer`, `cancel_answer`, `choice`, `exclusion`) are sent exactly once |
 | `timeout` | `number` | `60000` | Per-request timeout in milliseconds |
 | `rejectUnauthorized` | `boolean` | `true` direct, `false` with `proxy` | Verify TLS certificates. Fingerprint proxies terminate TLS with their own cert, so verification is off by default when a proxy is set; force it with `rejectUnauthorized: true` |
 | `ua` | `string` | Chrome 131 UA | Override the `User-Agent` header |
@@ -370,7 +382,7 @@ It can fail for three independent reasons:
 
 ### Transport options
 
-If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, which are currently challenged for plain HTTP clients from most networks — route through a fallback transport:
+If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, which are currently challenged for plain HTTP clients from most networks — route through a fallback transport. Note the backend is chosen at `start()` and locked for that game: you cannot switch transports mid-game (a saved session also restores onto its original backend). To change backend, call `start()` again — with `"auto"` it re-negotiates then — or use a new client:
 
 | Transport | Enables `continue()` | Behavior |
 |-----------|---------------------|----------|
@@ -407,6 +419,7 @@ All errors are `AkinatorError` (extends `Error`) with a machine-readable `code` 
 ```js
 import { AkinatorError } from "akinator-client";
 
+await akinator.start();
 try {
   await akinator.answer(Answers.Yes);
 } catch (err) {
@@ -425,6 +438,7 @@ try {
 ```js
 const aki = new AkinatorClient();
 
+await aki.start();
 while (!aki.won && !aki.ko) {
   await aki.answer(Answers.Yes);
 }
@@ -446,7 +460,7 @@ try {
 }
 ```
 
-**`start()` blocked on `en`/`ru`.** The snippet above recovers a challenged `continue()`; for a challenged `start()` the same fallback transports apply. With a cf-clearance solver service running locally, passing `cfSolverUrl` makes the client solve and retry automatically:
+**`start()` blocked on `en`/`ru`.** The snippet above recovers a challenged `continue()`; for a challenged `start()` the same fallback transports apply — and with the default `transport: "auto"` you normally need none of them, because the challenge triggers the mobile fallback automatically (see above). The solver path matters when the web transport is forced (`transport: "web"`) or mobile is unavailable. With a cf-clearance solver service running locally, passing `cfSolverUrl` makes the client solve and retry automatically:
 
 ```js
 const aki = new AkinatorClient({
@@ -458,7 +472,7 @@ await aki.start(); // on challenge: solver mints clearance, client adopts UA+coo
 
 The clearance is bound to the egress IP + User-Agent it was minted with and expires — re-solve instead of reusing it from another network, and treat it like a credential.
 
-**Retries.** Transient network errors on the initial page GET are retried (`retries`, default `3`). State-changing POSTs (`/game`, `/answer`, `/cancel_answer`, `/exclude`, `/choice`) are sent once: retrying after a connection drop could apply the same action twice on Akinator. Non-200 responses throw an endpoint-specific HTTP error. Example:
+**Retries.** Transient network errors on safe GETs are retried (`retries`, default `3`): the initial web page load and read-only mobile calls (the instances directory, guess probing). State-changing requests are sent **exactly once** and never retried — that covers web POSTs (`/game`, `/answer`, `/cancel_answer`, `/exclude`, `/choice`) *and* mobile mutating GETs (`answer`, `cancel_answer`, `choice`, `exclusion`), since retrying after a connection drop could apply the same action twice on Akinator. If a mutating mobile call fails ambiguously, the client marks the game unusable and throws `INVALID_STATE` telling you to `start()` again, rather than guessing whether it was applied. Non-200 responses throw an endpoint-specific HTTP error. Example:
 
 ```js
 const aki = new AkinatorClient({ retries: 5 });
@@ -472,7 +486,7 @@ const aki = new AkinatorClient({ retries: 5 });
 
 ### Does this work behind Cloudflare?
 
-Mostly, yes: `answer()` and `back()` normally pass using `got-scraping`'s browser-like TLS/headers, and `start()` passes on most subdomains — but `en`/`ru` are currently challenged for plain HTTP clients from many networks. The library does not solve CAPTCHA/Turnstile challenges — if `/exclude` (or `start()` on those subdomains) is challenged from your network, it throws a descriptive `ANTI_BOT_CHALLENGE` error (see [Transport options](#continue-and-the-exclude-endpoint)).
+Mostly, yes: `answer()` and `back()` normally pass using `got-scraping`'s browser-like TLS/headers, and `start()` passes on most subdomains. The `en`/`ru` *web* subdomains are currently challenged for plain HTTP clients from many networks, but with the default `transport: "auto"` a challenged web `start()` falls back to the mobile API automatically, so those languages normally just work — no solver, no browser. You only see `ANTI_BOT_CHALLENGE` from `start()` if the web transport is forced (`transport: "web"`) and the mobile fallback is also unavailable, or mid-game on a web-locked game (e.g. `/exclude` from a challenged egress IP). The library does not solve CAPTCHA/Turnstile challenges itself; for the web path, the `cfSolverUrl` solver integration (or the `cookies` option with a browser-minted clearance) covers that (see [Transport options](#continue-and-the-exclude-endpoint)).
 
 ### Can I use proxies?
 
