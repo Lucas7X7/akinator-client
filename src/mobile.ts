@@ -4,6 +4,9 @@
 // some subdomains (en/ru as of Dec 2026); the mobile WS servers
 // discovered through the instances directory are not.
 //
+// Protocol credit: this flow follows the Akinator app API as
+// implemented by the akipy Python client (MIT, by advnpzn).
+//
 // Flow: GET the instances directory (XML) to find the WS base URL
 // for a (language, subject) pair, then plain GETs against it:
 //   new_session -> answer / cancel_answer / list (guess probe)

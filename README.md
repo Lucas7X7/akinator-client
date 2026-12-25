@@ -25,6 +25,7 @@ A modern, fully typed Node.js client for the [Akinator](https://akinator.com/) g
 - [FAQ](#faq)
 - [Contributing](#contributing)
 - [Roadmap](#roadmap)
+- [Credits](#credits)
 - [License](#license)
 
 ## Features
@@ -202,7 +203,7 @@ The mobile transport speaks to the game servers the Akinator app uses instead of
 3. `GET /answer` / `GET /cancel_answer` with those state params — JSON question responses, like the web equivalents. When `progression` crosses 80, the client also probes `GET /list` to fetch the current guess candidates (the mobile protocol has no proposition field on answer responses).
 4. `GET /choice` confirms a guess (`submitWin()`); `GET /exclusion` followed by `GET /answer` with `step=-1&answer=-1` rejects one and continues (`continue()`).
 
-Mobile sessions are pinned to the server that created them — they do not migrate between WS servers — and the backend is chosen at `start()` and locked for the game; saved sessions restore onto the same backend. The mood image (`akitude`) is derived from the per-answer scores each mobile response carries.
+Mobile sessions are pinned to the server that created them — they do not migrate between WS servers — and the backend is chosen at `start()` and locked for the game; saved sessions restore onto the same backend. The mood image (`akitude`) is derived from the per-answer scores each mobile response carries. Credit: the mobile protocol flow here follows the Akinator app API as implemented by the [`akipy`](https://github.com/advnpzn/akipy) Python client (MIT) — thanks, advnpzn.
 
 ## API Reference
 
@@ -545,6 +546,10 @@ Pull requests are welcome! Feel free to open issues for bugs or feature requests
 - [x] More examples
 - [ ] Browser support
 - [ ] SOCKS5 proxy support
+
+## Credits
+
+- [`akipy`](https://github.com/advnpzn/akipy) (Python, MIT) — reference implementation whose mobile transport/workflow informed the mobile backend added here.
 
 ## License
 
