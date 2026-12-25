@@ -272,7 +272,7 @@ new AkinatorClient({ language: "en" })
 | `question` | `string` | Current question |
 | `step` | `number` | Current server step value (opaque; the API may increase it after `back()`) |
 | `progression` | `number` | Progress (0-100) |
-| `won` | `boolean` | Whether Akinator guessed correctly |
+| `won` | `boolean` | Whether Akinator has presented a guess to confirm or reject (see `winResult`) — not yet confirmed correct |
 | `ko` | `boolean` | Whether Akinator gave up |
 | `started` | `boolean` | Whether the game has started |
 | `winResult` | `WinResult \| undefined` | Character data (`undefined` until `won` is `true`) |
@@ -280,6 +280,7 @@ new AkinatorClient({ language: "en" })
 | `language` | `Languages` | Game region/language |
 | `theme` | `Themes` | Game theme |
 | `childMode` | `boolean` | Whether child mode is enabled |
+| `activeTransport` | `"web" \| "mobile" \| undefined` | Backend of the current game (`undefined` before the first successful `start()`); persisted in saved sessions |
 
 ### Types
 
@@ -327,7 +328,7 @@ interface WinResult {
 }
 ```
 
-Also exported: `AkinatorOptions` (the constructor options in the table above), `BeforeRequestHook` / `BeforeRequestInfo` (the `beforeRequest` option), `AkinatorErrorCode`, `AnswerResultBase`, and `SessionData` (the `toJSON()` shape restored by `fromJSON()` — treat serialized sessions as secrets). Import any of them as types:
+Also exported: `AkinatorOptions` (the constructor options in the table above), `AkinatorTransport` (the `transport` option: `"web" | "mobile" | "auto"`), `BeforeRequestHook` / `BeforeRequestInfo` (the `beforeRequest` option), `AkinatorErrorCode`, `AnswerResultBase`, and `SessionData` (the `toJSON()` shape restored by `fromJSON()` — treat serialized sessions as secrets). Import any of them as types:
 
 ```ts
 import type { AkinatorOptions, SessionData } from "akinator-client";
@@ -431,7 +432,7 @@ try {
 }
 ```
 
-**One operation at a time.** Calls on the same client are serialized: a second concurrent call (e.g. a double-click) rejects immediately with `INVALID_STATE` instead of corrupting the game state. Use one client per game/user.
+**One operation at a time.** Calls on the same client are mutually exclusive, not queued: a second concurrent call (e.g. a double-click) rejects immediately with `INVALID_STATE` instead of corrupting the game state. Use one client per game/user.
 
 **Anti-bot challenge (most important).** Any endpoint can throw it when the server answers with a challenge page instead of the game response — `continue()` on `/exclude`, and `start()` on `en`/`ru`:
 
@@ -486,7 +487,7 @@ const aki = new AkinatorClient({ retries: 5 });
 
 ### Does this work behind Cloudflare?
 
-Mostly, yes: `answer()` and `back()` normally pass using `got-scraping`'s browser-like TLS/headers, and `start()` passes on most subdomains. The `en`/`ru` *web* subdomains are currently challenged for plain HTTP clients from many networks, but with the default `transport: "auto"` a challenged web `start()` falls back to the mobile API automatically, so those languages normally just work — no solver, no browser. You only see `ANTI_BOT_CHALLENGE` from `start()` if the web transport is forced (`transport: "web"`) and the mobile fallback is also unavailable, or mid-game on a web-locked game (e.g. `/exclude` from a challenged egress IP). The library does not solve CAPTCHA/Turnstile challenges itself; for the web path, the `cfSolverUrl` solver integration (or the `cookies` option with a browser-minted clearance) covers that (see [Transport options](#continue-and-the-exclude-endpoint)).
+Mostly, yes: `answer()` and `back()` normally pass using `got-scraping`'s browser-like TLS/headers, and `start()` passes on most subdomains. The `en`/`ru` *web* subdomains are currently challenged for plain HTTP clients from many networks, but with the default `transport: "auto"` a challenged web `start()` falls back to the mobile API automatically, so those languages normally just work — no solver, no browser. You only see `ANTI_BOT_CHALLENGE` from `start()` if the web transport is forced (`transport: "web"`), or the mobile fallback is also unavailable, or mid-game on a web-locked game (e.g. `/exclude` from a challenged egress IP). The library does not solve CAPTCHA/Turnstile challenges itself; for the web path, the `cfSolverUrl` solver integration (or the `cookies` option with a browser-minted clearance) covers that (see [Transport options](#continue-and-the-exclude-endpoint)).
 
 ### Can I use proxies?
 
@@ -499,7 +500,7 @@ If `/exclude` is challenged from your network — or `start()` on `en`/`ru`, whi
 
 ### How fast can I call it?
 
-Akinator may throttle or ban abusive rates. Use one client per game/user (calls on a client are serialized anyway), don't parallelize answers on the same client, and keep a human pace between answers instead of hammering the endpoints in a tight loop.
+Akinator may throttle or ban abusive rates. Use one client per game/user (concurrent calls on a client are rejected anyway), don't parallelize answers on the same client, and keep a human pace between answers instead of hammering the endpoints in a tight loop.
 
 ### Can I resume a game?
 
