@@ -1,7 +1,8 @@
 name: Scheduled v1.5.0 release
 
 # One-shot timer for the v1.5.0 Christmas release: on Dec 26 at
-# 15:00 UTC (12:00 America/Campo_Grande) it creates the v1.5.0 tag +
+# 14:00 UTC (10:00 America/Campo_Grande, 22:00 Asia/Shanghai) it
+# creates the v1.5.0 tag +
 # GitHub Release and dispatches the publish workflow on that tag.
 # The version bump/changelog are prepared on main ahead of time;
 # this workflow only fires the release and then hands off to
@@ -13,7 +14,7 @@ name: Scheduled v1.5.0 release
 
 on:
   schedule:
-    - cron: "0 15 26 12 *"
+    - cron: "0 14 26 12 *"
   workflow_dispatch:
 
 permissions:
