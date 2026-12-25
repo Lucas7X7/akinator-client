@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
 ### Fixed
 - `ANTI_BOT_CHALLENGE` errors are now `retryable: true`: a challenged request never reached the server, so retrying the same call cannot duplicate it. Cookies set by a challenge response no longer overwrite the working cookie jar, so the retry sends the last good cookies.
 - `submitWin()` no longer trusts a bare HTTP 200: a challenge page served on `/choice` now throws `ANTI_BOT_CHALLENGE` (retryable) instead of counting as a confirmed win.
