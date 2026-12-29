@@ -1,0 +1,74 @@
+name: Bug report
+description: Report something that isn't working as expected
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: version
+    attributes:
+      label: Package version
+      options:
+        - "1.5.0"
+        - "1.4.0"
+        - "Older than 1.4.0"
+        - "Not sure"
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Game language
+      options:
+        - en
+        - pt
+        - ru
+        - fr
+        - de
+        - es
+        - it
+        - jp
+        - cn
+        - ar
+        - kr
+        - nl
+        - pl
+        - tr
+        - il
+        - id
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport
+      description: The `transport` option used, if any (default is "auto").
+      options:
+        - "auto (default)"
+        - web
+        - mobile
+        - Not sure
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error code and message
+      description: Paste the full error, including the AkinatorError `code` (e.g. ANTI_BOT_CHALLENGE, HTTP_ERROR), status code and message, if any.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Minimal steps (ideally a small code snippet) that reproduce the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js version, where the bot/code runs (own PC, VPS/hosting, serverless), and whether a proxy, ScraperAPI or cfSolverUrl is involved.
