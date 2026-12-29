@@ -8,6 +8,11 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps): "
+    ignore:
+      # TypeScript major bumps need a dedicated migration (TS7 breaks
+      # node: import type resolution); review manually when ready.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
